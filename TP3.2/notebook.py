@@ -1,36 +1,22 @@
 import marimo
 
-__generated_with = "0.25.2"
 app = marimo.App(width="medium")
 
 with app.setup:
     import math
     import marimo as mo
+    import z3
     from pysmt.shortcuts import (
-        And,
-        BV,
-        BVAdd,
-        BVMul,
-        BVULE,
-        BVULT,
-        BVUGT,
-        BVZExt,
-        Equals,
-        Not,
-        Or,
-        Solver,
-        Symbol,
+        Symbol, Int, Equals, NotEquals, GE, GT, LE, LT, Plus, Times, Minus,
+        And, Or, Not, Implies, Solver, simplify, is_sat, is_unsat, get_model,
     )
-    from pysmt.typing import BVType
-
+    from pysmt.typing import INT
 
 
 @app.cell(hide_code=True)
 def _():
     mo.md(r"""
-    # Exercício 2 - Raiz quadrada inteira como SFOTS
-
-    ## 1. Problema e objetivo
+    # Exercício 2 — Raiz quadrada inteira (SFOTS, wp, CHCs, maior `B`)
 
     ```text
     INPUT n
@@ -42,19 +28,17 @@ def _():
     OUTPUT r
     ```
 
-    ### Estrutura do modelo
+    Seguimos o estilo das fichas 9 a 11: estados como dicionários
+    (`genState`), predicados `init`, `trans`, `error`, BMC com `k` a crescer,
+    k-indução e o `wp` calculado por substituição, aumentando o número de
+    tentativas.
 
-    Um **SFOTS** (sistema de transições de primeira ordem com estados finitos)
-    descreve um programa com três ingredientes, exatamente como nas fichas:
+    Notação: `M = 2^w - 1` é o maior inteiro sem sinal de `w` bits e
+    `ovf(s,t) = s + t + 2 > M` é o **overflow** da soma do ciclo.
+    (O `t` já foi incrementado: `s' = s + (t+2)`.)
 
-    | ingrediente | em código | significado |
-    |---|---|---|
-    | estados | `declare(i)` | um dicionário de variáveis, uma cópia por passo `i` |
-    | estado inicial | `init(st)` | fórmula que diz como o programa começa |
-    | transição | `trans(a, b)` | fórmula que relaciona o estado `a` com o seguinte `b` |
-
-    Usamos **BitVecs de `w` bits**, porque o enunciado fala de overflow.
-    Se usássemos inteiros matemáticos, o overflow nunca aconteceria.
+    Nas partes 1, 3 e 4 usamos `INT` do pySMT (como nas fichas) com a guarda
+    de overflow escrita explicitamente. Na parte 2 comparamos `BitVec` com `Int`.
     """)
     return
 
@@ -62,506 +46,631 @@ def _():
 @app.cell(hide_code=True)
 def _():
     mo.md(r"""
-    ## 2. CFA
+    ## 1. O CFA
 
-     O programa tem 4 locais, guardados na variável `pc` (2 bits):
+    Locais (guardados em `pc`): `INIT = 0`, `LOOP = 1`, `STOP = 2`, `ERROR = 3`.
 
     ```text
-    INIT --(n < B; r,s,t := 0,1,1)--> LOOP
-    LOOP --(s <= n, sem overflow; r,t,s := r+1,t+2,s+t+2)--> LOOP
-    LOOP --(s > n)--> STOP
-    LOOP --(s <= n, com overflow)--> ERROR
-    STOP, ERROR: ficam parados (para a transição ser total)
+    INIT --(n < B ; r,s,t := 0,1,1)---------------------> LOOP
+    LOOP --(s <= n, ¬ovf ; r,t,s := r+1,t+2,s+t+2)------> LOOP
+    LOOP --(s > n)--------------------------------------> STOP
+    LOOP --(s <= n, ovf)--------------------------------> ERROR
     ```
 
-    Note-se que `s = s + t` usa o `t` **já atualizado**, logo
-    `s' = s + t + 2`, onde `t` é o valor antigo.
-    """)
-    return
-
-
-@app.cell(hide_code=True)
-def _():
-    mo.md(r"""
-    ## 3. Modelo SFOTS
-
-    A classe `Raiz` instancia o CFA com estados `BitVec` e fornece as
-    operações de inicialização, transição, deteção de overflow e as
-    propriedades usadas nas verificações seguintes.
+    `STOP` e `ERROR` ficam parados (para a transição ser total).
     """)
     return
 
 
 @app.cell
 def _():
-    # Locais do CFA (valores guardados em pc)
     INIT, LOOP, STOP, ERROR = 0, 1, 2, 3
+    VARS = ['pc', 'n', 'r', 's', 't']
 
 
-    class Raiz:
+    def genState(vars, s, i):
+        """i-ésima cópia das variáveis do estado, com etiqueta s (como na ficha 9)."""
+        state = {}
+        for v in vars:
+            state[v] = Symbol(v + '!' + s + str(i), INT)
+        return state
+
+
+    def modelo(w, B):
         """
-        SFOTS do programa da raiz quadrada inteira.
-
-        Parâmetros
-        ----------
-        w : int
-            Largura em bits dos inteiros (n, r, s, t).
-        B : int
-            Limite superior da entrada: assume-se 0 <= n < B.
-
-        Variáveis de estado (todas BitVecs)
-        -----------------------------------
-        pc : local do CFA (2 bits)
-        n  : entrada (nunca muda)
-        r  : candidato a raiz
-        s  : (r+1)^2   -- o "quadrado seguinte"
-        t  : 2r+1      -- diferença entre quadrados consecutivos
+        Devolve (init, trans, error) do SFOTS para inteiros de w bits e limite B.
+        Cada função recebe estados (dicionários) como na ficha 9.
         """
+        M = 2**w - 1
 
-        def __init__(self, w=8, B=None):
-            self.w = w
-            self.M = 2**w - 1                      # maior valor representável
-            self.B = B if B is not None else 0     # por omissão, nenhum n é válido
-            self.vars = ["n", "r", "s", "t"]       # variáveis de dados
+        def ovf(s):
+            return GT(Plus(s['s'], s['t'], Int(2)), Int(M))
 
-        # ------------------------------------------------------------
-        # Auxiliares pequenos
-        # ------------------------------------------------------------
-        def _pc(self, st, local):
-            """Fórmula: o estado st está no local dado."""
-            return Equals(st["pc"], BV(local, 2))
+        def init(s):
+            return And(
+                Equals(s['pc'], Int(INIT)),
+                GE(s['n'], Int(0)),
+                LT(s['n'], Int(B)),
+            )
 
-        def _manter(self, a, b, nomes):
-            """Fórmula: as variáveis em `nomes` ficam iguais de a para b."""
-            return And([Equals(b[v], a[v]) for v in nomes])
+        def error(s):
+            return Equals(s['pc'], Int(ERROR))
 
-        def _ext(self, x, bits):
-            """Alarga x com `bits` bits a zero (conta sem wraparound)."""
-            return BVZExt(x, bits)
-
-        # ------------------------------------------------------------
-        # Os três ingredientes do SFOTS
-        # ------------------------------------------------------------
-        def declare(self, i):
-            """Cria as variáveis do estado número i (a 'cópia' do passo i)."""
-            st = {"pc": Symbol(f"pc_{i}", BVType(2))}
-            for v in self.vars:
-                st[v] = Symbol(f"{v}_{i}", BVType(self.w))
-            return st
-
-        def init(self, st):
-            """Começa em INIT e com 0 <= n < B."""
-            return And(self._pc(st, INIT), BVULT(st["n"], BV(self.B, self.w)))
-
-        def overflow(self, st):
-            """
-            s + t + 2 > 2^w - 1  (o valor que s teria depois de atualizar).
-            A soma é feita com 2 bits extra, para não dar a volta.
-            """
-            e = lambda x: self._ext(x, 2)
-            soma = BVAdd(BVAdd(e(st["s"]), e(st["t"])), BV(2, self.w + 2))
-            return BVUGT(soma, BV(self.M, self.w + 2))
-
-        def trans(self, a, b):
-            """Relação de transição: a -> b (uma aresta do CFA por disjunto)."""
-            w = self.w
-            guarda = BVULE(a["s"], a["n"])         # s <= n
-            novo_t = BVAdd(a["t"], BV(2, w))       # t + 2
+        def trans(s, p):
+            guarda = LE(s['s'], s['n'])
+            fica = lambda vs: And([Equals(p[v], s[v]) for v in vs])
             return Or(
                 # INIT -> LOOP : r, s, t = 0, 1, 1
-                And(self._pc(a, INIT), self._pc(b, LOOP),
-                    self._manter(a, b, ["n"]),
-                    Equals(b["r"], BV(0, w)),
-                    Equals(b["s"], BV(1, w)),
-                    Equals(b["t"], BV(1, w))),
-                # LOOP -> LOOP : corpo do ciclo
-                And(self._pc(a, LOOP), guarda, Not(self.overflow(a)),
-                    self._pc(b, LOOP),
-                    self._manter(a, b, ["n"]),
-                    Equals(b["r"], BVAdd(a["r"], BV(1, w))),
-                    Equals(b["t"], novo_t),
-                    Equals(b["s"], BVAdd(a["s"], novo_t))),
-                # LOOP -> STOP : o ciclo termina
-                And(self._pc(a, LOOP), Not(guarda), self._pc(b, STOP),
-                    self._manter(a, b, self.vars)),
-                # LOOP -> ERROR : a soma s + t + 2 faz overflow
-                And(self._pc(a, LOOP), guarda, self.overflow(a),
-                    self._pc(b, ERROR),
-                    self._manter(a, b, self.vars)),
-                # STOP e ERROR ficam parados
-                And(Or(self._pc(a, STOP), self._pc(a, ERROR)),
-                    self._manter(a, b, ["pc"] + self.vars)),
+                And(Equals(s['pc'], Int(INIT)), Equals(p['pc'], Int(LOOP)),
+                    Equals(p['n'], s['n']), Equals(p['r'], Int(0)),
+                    Equals(p['s'], Int(1)), Equals(p['t'], Int(1))),
+                # LOOP -> LOOP : r, t, s = r+1, t+2, s+t+2
+                And(Equals(s['pc'], Int(LOOP)), guarda, Not(ovf(s)),
+                    Equals(p['pc'], Int(LOOP)), Equals(p['n'], s['n']),
+                    Equals(p['r'], Plus(s['r'], Int(1))),
+                    Equals(p['t'], Plus(s['t'], Int(2))),
+                    Equals(p['s'], Plus(s['s'], s['t'], Int(2)))),
+                # LOOP -> STOP : s > n
+                And(Equals(s['pc'], Int(LOOP)), Not(guarda),
+                    Equals(p['pc'], Int(STOP)), fica(['n', 'r', 's', 't'])),
+                # LOOP -> ERROR : s <= n e overflow
+                And(Equals(s['pc'], Int(LOOP)), guarda, ovf(s),
+                    Equals(p['pc'], Int(ERROR)), fica(['n', 'r', 's', 't'])),
+                # STOP -> STOP e ERROR -> ERROR
+                And(Or(Equals(s['pc'], Int(STOP)), Equals(s['pc'], Int(ERROR))),
+                    fica(VARS)),
             )
 
-        def erro(self, st):
-            """Estado de erro: pc = ERROR."""
-            return self._pc(st, ERROR)
+        return init, trans, error
 
-        # ------------------------------------------------------------
-        # Verificação
-        # ------------------------------------------------------------
-        def bmc_erro(self, k):
-            """
-            BMC: existe um traço com exatamente k passos que acaba em ERROR?
-            Devolve True/False.
-            """
-            sts = [self.declare(i) for i in range(k + 1)]
+
+    def genTrace(vars, init, trans, n):
+        """Gera um traço com n transições (como na ficha 9) e devolve-o como lista."""
+        with Solver(name="z3") as solver:
+            X = [genState(vars, 'X', i) for i in range(n + 1)]
+            I = init(X[0])
+            Tks = [trans(X[i], X[i + 1]) for i in range(n)]
+            if solver.solve([I, And(Tks)]):
+                return [{v: solver.get_py_value(X[i][v]) for v in vars}
+                        for i in range(n + 1)]
+        return None
+
+
+    def bmc_error(vars, init, trans, error, K):
+        """
+        BMC (ficha 12): tenta k = 1, 2, ..., K. Devolve (k, traço) se encontrar
+        um traço que acaba em error, ou None.
+        """
+        for k in range(1, K + 1):
             with Solver(name="z3") as solver:
-                solver.add_assertion(self.init(sts[0]))
+                X = [genState(vars, 'X', i) for i in range(k + 1)]
+                solver.add_assertion(init(X[0]))
                 for i in range(k):
-                    solver.add_assertion(self.trans(sts[i], sts[i + 1]))
-                solver.add_assertion(self.erro(sts[k]))
-                return solver.solve()
-
-        def erro_alcancavel(self, kmax):
-            """ERROR é alcançável em algum k <= kmax?"""
-            return any(self.bmc_erro(k) for k in range(1, kmax + 1))
-
-        def kinduction_always(self, prop, k):
-            """
-            k-indução para 'prop vale sempre' (formato da ficha 8).
-
-            - caso base : init + k-1 transições  =>  prop em todos os k estados
-            - passo     : prop em k estados seguidos + 1 transição => prop no seguinte
-            Devolve True se ambos os casos são válidos.
-            """
-            # caso base: estados 0..k-1
-            sts = [self.declare(i) for i in range(k)]
-            with Solver(name="z3") as solver:
-                solver.add_assertion(self.init(sts[0]))
-                for i in range(k - 1):
-                    solver.add_assertion(self.trans(sts[i], sts[i + 1]))
-                solver.add_assertion(Or([Not(prop(s)) for s in sts]))
+                    solver.add_assertion(trans(X[i], X[i + 1]))
+                solver.add_assertion(error(X[k]))
                 if solver.solve():
-                    return False                    # contra-exemplo no caso base
+                    return k, [{v: solver.get_py_value(X[i][v]) for v in vars}
+                               for i in range(k + 1)]
+        return None
 
-            # passo: estados 0..k (k+1 estados), sem usar init
-            sts = [self.declare(i) for i in range(k + 1)]
-            with Solver(name="z3") as solver:
-                for i in range(k):
-                    solver.add_assertion(self.trans(sts[i], sts[i + 1]))
-                    solver.add_assertion(prop(sts[i]))
-                solver.add_assertion(Not(prop(sts[k])))
-                return not solver.solve()           # sem contra-exemplo => válido
 
-        # ------------------------------------------------------------
-        # Propriedades a provar
-        # ------------------------------------------------------------
-        def invariante(self, st):
-            """
-            Invariante exato: fora de INIT, s = (r+1)^2 e t = 2r+1.
-            As contas fazem-se com bits a mais para não haver wraparound.
-            """
-            b = 2 * self.w + 2
-            r = self._ext(st["r"], b - self.w)
-            s = self._ext(st["s"], b - self.w)
-            t = self._ext(st["t"], b - self.w)
-            r1 = BVAdd(r, BV(1, b))
-            return Or(
-                self._pc(st, INIT),
-                And(Equals(s, BVMul(r1, r1)),
-                    Equals(t, BVAdd(BVMul(r, BV(2, b)), BV(1, b)))),
-            )
-
-        def seguranca(self, st):
-            """Propriedade de segurança, reforçada com o invariante e n < B."""
-            return And(Not(self.erro(st)),
-                       self.invariante(st),
-                       BVULT(st["n"], BV(self.B, self.w)))
-    return Raiz,
-
-@app.cell(hide_code=True)
-def _():
-    mo.md(r"""
-    ## 4. Verificações por BMC e k-indução
-
-    1. **BMC** procura um traço até `ERROR` e pode encontrar contra-exemplos.
-    2. **k-indução do invariante** verifica que `s = (r+1)^2` e `t = 2r+1`
-       se mantêm ao longo das transições.
-    3. **k-indução da segurança** verifica a inacessibilidade de `ERROR`
-       para `B = 225`, no exemplo com `w = 8`.
-
-    O BMC só encontra erros até um certo `k`; não prova ausência de erros.
-    A k-indução é uma prova não limitada quando os casos base e indutivo
-    são ambos válidos.
-    """)
-    return
+    def k_induction(vars, init, trans, prop, k):
+        """
+        k-indução (ficha 8): caso base com k estados, passo com k+1 estados.
+        Devolve True se prop é válida em todos os estados alcançáveis.
+        """
+        # caso base: estados 0..k-1, partindo de init
+        with Solver(name="z3") as solver:
+            X = [genState(vars, 'X', i) for i in range(k)]
+            solver.add_assertion(init(X[0]))
+            for i in range(k - 1):
+                solver.add_assertion(trans(X[i], X[i + 1]))
+            solver.add_assertion(Or([Not(prop(x)) for x in X]))
+            if solver.solve():
+                return False
+        # passo: estados 0..k, sem init; prop nos k primeiros => prop no último
+        with Solver(name="z3") as solver:
+            X = [genState(vars, 'Y', i) for i in range(k + 1)]
+            for i in range(k):
+                solver.add_assertion(trans(X[i], X[i + 1]))
+                solver.add_assertion(prop(X[i]))
+            solver.add_assertion(Not(prop(X[k])))
+            if solver.solve():
+                return False
+        return True
+    return (
+        ERROR, INIT, LOOP, STOP, VARS, bmc_error, genState, genTrace,
+        k_induction, modelo,
+    )
 
 
 @app.cell
-def _(Raiz):
-    _K = 40
+def _(VARS, bmc_error, genTrace, modelo):
+    # Teste do modelo: um traço com w = 4 e B = 9, e BMC com B = 9 e B = 10
+    _init, _trans, _err = modelo(4, 9)
+    _tr = genTrace(VARS, _init, _trans, 5)
+
     _linhas = []
-    for _B in (225, 226):
-        _p = Raiz(w=8, B=_B)
-        _linhas.append({"B": _B, "ERROR alcançável (BMC, k<=40)": _p.erro_alcancavel(_K)})
+    for _B in (9, 10):
+        _i, _t, _e = modelo(4, _B)
+        _res = bmc_error(VARS, _i, _t, _e, 10)
+        _linhas.append({"w": 4, "B": _B,
+                        "error alcançável (k<=10)": _res is not None,
+                        "k": _res[0] if _res else None})
+
+    mo.md("### Teste do modelo (w = 4)"), mo.ui.table(_tr), mo.ui.table(_linhas)
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    ## 1b. Transformadores de predicados (wp) — ficha 11
+
+    Como na ficha 11, o wp de uma atribuição é uma **substituição** e o wp de
+    uma aresta com guarda `G` é `G ∧ ...` (usamos a forma "existencial" da ficha,
+    onde `error ≡ True` e `stop ≡ False`, e o sistema é inseguro se `system` é
+    satisfazível).
+
+    | local | predicado |
+    |---|---|
+    | `error` | `True` |
+    | `stop` | `False` |
+    | `loop` | `W(loop) = (s<=n ∧ ovf) ∨ (s<=n ∧ ¬ovf ∧ W(loop)[r+1, t+2, s+t+2]) ∨ (s>n ∧ False)` |
+    | `system` (início) | `0 <= n < B ∧ W(loop)[r,s,t := 0,1,1]` |
+
+    `W(loop)` é recursivo (por causa do ciclo), por isso **iteramos**:
+    `W_0 = s<=n ∧ ovf`, `W_{i+1} = (s<=n ∧ ovf) ∨ (s<=n ∧ ¬ovf ∧ W_i[...])`.
+    Em cada tentativa verificamos se `system` é satisfazível.
+    """)
+    return
+
+
+@app.cell
+def _():
+    def wp_inseguro(w, B, N):
+        """
+        Aproxima wp*(error) com até N tentativas (ficha 11, ex. 3).
+        Devolve ('unsafe', i, n) se existir um n < B que chega a error em i
+        voltas; ou ('sem erro', N, None).
+        """
+        M = 2**w - 1
+        n, r, s, t = [Symbol(v, INT) for v in ('n', 'r', 's', 't')]
+        guarda = LE(s, n)
+        ovf = GT(Plus(s, t, Int(2)), Int(M))
+        erro_aqui = And(guarda, ovf)
+
+        wp = erro_aqui                                   # W_0
+        for i in range(N + 1):
+            system = And(GE(n, Int(0)), LT(n, Int(B)),
+                         wp.substitute({r: Int(0), s: Int(1), t: Int(1)}))
+            with Solver(name="z3") as solver:
+                solver.add_assertion(system)
+                if solver.solve():
+                    return 'unsafe', i, solver.get_py_value(n)
+            passo = wp.substitute({r: Plus(r, Int(1)),
+                                   t: Plus(t, Int(2)),
+                                   s: Plus(s, t, Int(2))})
+            wp = simplify(Or(erro_aqui, And(guarda, Not(ovf), passo)))
+        return 'sem erro', N, None
+
+
+    def verifica_invariante(w, B):
+        """
+        I -> wp(loop, I), com I: s=(r+1)^2, t=2r+1, r>=0, 0<=n<B.
+        wp(loop, I) = (s<=n ∧ ¬ovf → I[r+1,t+2,s+t+2]) ∧ ¬(s<=n ∧ ovf).
+        Devolve (indutivo, estabelecido_por_init).
+        """
+        M = 2**w - 1
+        n, r, s, t = [Symbol(v, INT) for v in ('n', 'r', 's', 't')]
+        guarda = LE(s, n)
+        ovf = GT(Plus(s, t, Int(2)), Int(M))
+
+        I = And(Equals(s, Times(Plus(r, Int(1)), Plus(r, Int(1)))),
+                Equals(t, Plus(Times(Int(2), r), Int(1))),
+                GE(r, Int(0)), GE(n, Int(0)), LT(n, Int(B)))
+        I_prox = I.substitute({r: Plus(r, Int(1)), t: Plus(t, Int(2)),
+                               s: Plus(s, t, Int(2))})
+        wp_loop = And(Implies(And(guarda, Not(ovf)), I_prox),
+                      Not(And(guarda, ovf)))
+        indutivo = is_unsat(And(I, Not(wp_loop)))
+        inicial = is_unsat(And(GE(n, Int(0)), LT(n, Int(B)),
+                               Not(I.substitute({r: Int(0), s: Int(1), t: Int(1)}))))
+        return indutivo, inicial
+    return verifica_invariante, wp_inseguro
+
+
+@app.cell
+def _(verifica_invariante, wp_inseguro):
+    _linhas = []
+    for _w in (4, 6, 8):
+        _q = math.isqrt(2**_w - 1)
+        for _B in (_q * _q, _q * _q + 1):
+            _res = wp_inseguro(_w, _B, 2**(_w // 2) + 2)
+            _ind, _ini = verifica_invariante(_w, _q * _q)
+            _linhas.append({"w": _w, "B": _B, "wp*(error) a partir de init": _res[0],
+                            "voltas": _res[1], "n contra-exemplo": _res[2]})
+    _inv = [{"w": _w, **dict(zip(("I -> wp(loop,I)", "init estabelece I"),
+                                  verifica_invariante(_w, math.isqrt(2**_w - 1) ** 2)))}
+            for _w in (4, 6, 8, 16)]
+    mo.md("### wp por tentativas"), mo.ui.table(_linhas), \
+        mo.md("### Invariante `s=(r+1)², t=2r+1` com `B = B_max`"), mo.ui.table(_inv)
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    ## 2. Sistemas de CHCs (como na ficha do Spacer)
+
+    A ficha descreve um sistema de transições `Ts` com `Init`, `Tr` e `Bad`, e
+    o **princípio da indução**: o sistema é seguro sse existe `Inv(v)` tal que
+
+    1. (initiation) `Init ⇒ Inv`
+    2. (induction)  `Inv ∧ Tr ⇒ Inv'`
+    3. (safety)     `Inv ∧ Bad ⇒ False`
+
+    O Spacer procura ele próprio o invariante: `sat` = seguro (e dá o `Inv`),
+    `unsat` = inseguro. Usamos o `Ts`, o `vc_gen` e o `solve_horn` da ficha.
+
+    - **Orientado às pós-condições:** o `Ts` do programa (parte dos estados
+      iniciais e avança). `Inv` aproxima os estados **alcançáveis**.
+    - **Orientado às pré-condições:** o `Ts` **inverso** (`Init := Bad`,
+      `Bad := Init`, `Tr` com pré e pós trocados). `Inv` aproxima os estados
+      **inseguros** (que chegam a `error`).
+
+    O tipo é `"bv"` (BitVec de `w` bits; a soma do overflow usa 2 bits extra)
+    ou `"int"`. Se o Spacer não decide no tempo dado, o resultado é `unknown`
+    (é o limite a documentar).
+    """)
+    return
+
+
+@app.cell
+def _():
+    # ---------- copiado/simplificado da ficha ----------
+    class Ts(object):
+        """Sistema de transições: variáveis (pre, post), Init, Tr, Bad."""
+
+        def __init__(self, name='Ts'):
+            self.name = name
+            self._vars = []
+            self._named_vars = dict()
+            self.Tr = z3.BoolVal(True)
+            self.Init = z3.BoolVal(True)
+            self.Bad = z3.BoolVal(False)
+
+        def add_var(self, sort, name):
+            """Devolve o par (pre, post) da variável."""
+            v_in = z3.Const(name, sort)
+            v_out = z3.Const(name + "'", sort)
+            self._vars.append((v_in, v_out))
+            self._named_vars[name] = (v_in, v_out)
+            return (v_in, v_out)
+
+        def pre_vars(self):
+            return [u for (u, v) in self._vars]
+
+        def post_vars(self):
+            return [v for (u, v) in self._vars]
+
+        def all(self):
+            return self.pre_vars() + self.post_vars()
+
+        def sig(self):
+            return [v.sort() for (u, v) in self._vars]
+
+        def __repr__(self):
+            return ('Transition System: ' + self.name + '\n\tInit: ' + str(self.Init)
+                    + '\n\tBad: ' + str(self.Bad) + '\n\tTr: ' + str(self.Tr))
+
+
+    def vc_gen(T):
+        """As 3 CHCs do princípio da indução (da ficha)."""
+        Inv = z3.Function('Inv', *(T.sig() + [z3.BoolSort()]))
+        InvPre = Inv(*T.pre_vars())
+        InvPos = Inv(*T.post_vars())
+        all_vars = T.all()
+        vc_init = z3.ForAll(all_vars, z3.Implies(T.Init, InvPre))
+        vc_ind = z3.ForAll(all_vars, z3.Implies(z3.And(InvPre, T.Tr), InvPos))
+        vc_bad = z3.ForAll(all_vars, z3.Implies(z3.And(InvPre, T.Bad), z3.BoolVal(False)))
+        return [vc_init, vc_ind, vc_bad], InvPre
+
+
+    def solve_horn(chc, timeout=5000, max_unfold=0):
+        """Resolve CHCs com o Spacer (como na ficha) com timeout em ms."""
+        s = z3.SolverFor('HORN')
+        s.set('engine', 'spacer')
+        s.set('spacer.order_children', 2)
+        s.set('xform.inline_eager', False)
+        s.set('xform.inline_linear', False)
+        s.set('xform.slice', False)
+        if max_unfold > 0:
+            s.set('spacer.max_level', max_unfold)
+        s.set('timeout', timeout)
+        s.add(chc)
+        res = s.check()
+        return res, (s.model() if res == z3.sat else None)
+
+
+    def inverso(T):
+        """Ts inverso: Init := Bad, Bad := Init e Tr com pre/post trocados."""
+        R = Ts(T.name + '_inv')
+        for (u, v) in T._vars:
+            R.add_var(u.sort(), u.decl().name())
+        trocas = [(u, v) for (u, v) in T._vars] + [(v, u) for (u, v) in T._vars]
+        R.Init = T.Bad
+        R.Bad = T.Init
+        R.Tr = z3.substitute(T.Tr, *trocas)
+        return R
+
+
+    # ---------- o Ts do programa da raiz inteira ----------
+    INIT_, LOOP_, STOP_, ERROR_ = 0, 1, 2, 3
+
+
+    def mk_ts(w, B, tipo="int"):
+        """Ts do programa. Devolve (T, ops) com as operações usadas na terminação."""
+        M = 2**w - 1
+        bv = (tipo == "bv")
+        S = z3.BitVecSort(w) if bv else z3.IntSort()
+        Spc = z3.BitVecSort(2) if bv else z3.IntSort()
+        val = (lambda x: z3.BitVecVal(x, w)) if bv else z3.IntVal
+        loc = (lambda x: z3.BitVecVal(x, 2)) if bv else z3.IntVal
+        le = z3.ULE if bv else (lambda a, b: a <= b)
+        lt = z3.ULT if bv else (lambda a, b: a < b)
+
+        T = Ts('Raiz')
+        pc, pc_ = T.add_var(Spc, 'pc')
+        n, n_ = T.add_var(S, 'n')
+        r, r_ = T.add_var(S, 'r')
+        s, s_ = T.add_var(S, 's')
+        t, t_ = T.add_var(S, 't')
+
+        if bv:   # s + t + 2 > M, com 2 bits extra para não dar a volta
+            ovf = z3.UGT(z3.ZeroExt(2, s) + z3.ZeroExt(2, t) + z3.BitVecVal(2, w + 2),
+                         z3.BitVecVal(M, w + 2))
+        else:
+            ovf = s + t + 2 > M
+        guarda = le(s, n)
+        fica = z3.And(n_ == n, r_ == r, s_ == s, t_ == t)
+
+        T.Init = z3.And(pc == loc(INIT_), lt(n, val(B)))
+        if not bv:
+            T.Init = z3.And(T.Init, n >= 0)
+        T.Tr = z3.Or(
+            # INIT -> LOOP
+            z3.And(pc == loc(INIT_), pc_ == loc(LOOP_), n_ == n,
+                   r_ == val(0), s_ == val(1), t_ == val(1)),
+            # LOOP -> LOOP
+            z3.And(pc == loc(LOOP_), guarda, z3.Not(ovf), pc_ == loc(LOOP_), n_ == n,
+                   r_ == r + val(1), t_ == t + val(2), s_ == s + t + val(2)),
+            # LOOP -> STOP
+            z3.And(pc == loc(LOOP_), z3.Not(guarda), pc_ == loc(STOP_), fica),
+            # LOOP -> ERROR
+            z3.And(pc == loc(LOOP_), guarda, ovf, pc_ == loc(ERROR_), fica),
+            # STOP e ERROR ficam parados
+            z3.And(z3.Or(pc == loc(STOP_), pc == loc(ERROR_)), pc_ == pc, fica),
+        )
+        T.Bad = (pc == loc(ERROR_))
+
+        ops = {
+            # uma volta do ciclo (para a terminação)
+            "volta": z3.And(pc == loc(LOOP_), pc_ == loc(LOOP_)),
+            # ranking f(s) = M - s ; decresce estritamente
+            "decresce": lt(val(M) - s_, val(M) - s),
+        }
+        return T, ops
+
+
+    def vc_termina(T, ops):
+        """
+        CHCs da terminação: initiation + induction (como vc_gen) e
+        Inv ∧ Tr ∧ volta ⇒ rank(v') < rank(v)   (o ranking decresce).
+        """
+        vcs, InvPre = vc_gen(T)
+        Inv = InvPre.decl()
+        InvPre = Inv(*T.pre_vars())
+        rank_vc = z3.ForAll(T.all(), z3.Implies(
+            z3.And(InvPre, T.Tr, ops["volta"]), ops["decresce"]))
+        return [vcs[0], vcs[1], rank_vc], InvPre
+
+
+    def resultado(res):
+        return "safe" if res == z3.sat else "unsafe" if res == z3.unsat else "unknown"
+    return Ts, inverso, mk_ts, resultado, solve_horn, vc_gen, vc_termina
+
+
+@app.cell
+def _(inverso, mk_ts, resultado, solve_horn, vc_gen):
+    import time
+
+    def _medir(T):
+        t0 = time.time()
+        vc, _ = vc_gen(T)
+        res, _ans = solve_horn(vc)
+        return f"{resultado(res)} ({time.time() - t0:.1f}s)"
+
+    _linhas = []
+    for _w in (4, 6, 8):
+        _q = math.isqrt(2**_w - 1)
+        for _B in (_q * _q, _q * _q + 1):
+            for _tipo in ("bv", "int"):
+                _T, _ = mk_ts(_w, _B, _tipo)
+                _linhas.append({"w": _w, "B": _B, "tipo": _tipo,
+                                "pós (Ts)": _medir(_T),
+                                "pré (Ts inverso)": _medir(inverso(_T))})
+    mo.md("""
+    ### Resultados (timeout de 5 s)
+
+    `safe` = Spacer encontrou `Inv` (`sat`), logo `error` é inacessível;
+    `unsafe` = `unsat`, existe execução com overflow;
+    `unknown` = o Spacer não decidiu no tempo dado.
+    """), mo.ui.table(_linhas)
+    return
+
+
+@app.cell
+def _(mk_ts, solve_horn, vc_gen):
+    # O invariante que o Spacer encontra (w = 4, B = 9, Int), como na ficha
+    _T, _ = mk_ts(4, 9, "int")
+    _vc, _inv = vc_gen(_T)
+    _res, _ans = solve_horn(_vc)
+    mo.md("### Invariante encontrado pelo Spacer (`w=4`, `B=9`, `Int`)\n\n```\n"
+          + str(_ans.eval(_inv)) + "\n```")
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    ## 3. Maior `B` para o qual `error` é inacessível
+
+    **Tentativa e erro com o BMC:** para um dado `B` procuramos um traço até `error`
+    com `k` até `K` (cada volta do ciclo faz 1 passo, e o ciclo dá menos de
+    `2^(w/2)` voltas). Vamos ajustando `B` (por bissecção) até encontrar o maior `B` sem erro.
+
+    **Conjetura:** `B_max(w) = ⌊√(2^w − 1)⌋²`.
+
+    **Prova de segurança para `B_max`:** k-indução (ficha 8) do predicado
+    `P = ¬error ∧ n < B ∧ I`, onde `I: pc ≠ INIT → s=(r+1)² ∧ t=2r+1 ∧ r≥0`.
+    A segurança sozinha não é indutiva; o invariante `I` fortalece-a.
+
+    **Prova de insegurança para `B_max + 1`:** o BMC encontra um contra-exemplo
+    (`n = B_max` chega a `error`).
+    """)
+    return
+
+
+@app.cell
+def _(INIT, VARS, bmc_error, k_induction, modelo):
+    def inseguro(w, B):
+        """B é inseguro se o BMC encontra um traço até error."""
+        init, trans, error = modelo(w, B)
+        K = 2**(w // 2) + 3
+        return bmc_error(VARS, init, trans, error, K)
+
+
+    def maior_B(w):
+        """
+        Tentativa e erro por bissecção: se B é seguro, qualquer B menor também é
+        (há menos entradas). Mantemos lo seguro e hi inseguro.
+        """
+        lo, hi = 1, 2**w
+        while hi - lo > 1:
+            meio = (lo + hi) // 2
+            if inseguro(w, meio):
+                hi = meio
+            else:
+                lo = meio
+        return lo
+
+
+    def prop_seguranca(w, B):
+        """P(s) = ¬error ∧ n<B ∧ I(s)  (I fortalece a propriedade)."""
+        from pysmt.shortcuts import Equals, Int, And, Or, Not, Plus, Times, GE, LT
+        from pysmt.shortcuts import Symbol  # noqa: F401
+
+        def P(s):
+            r1 = Plus(s['r'], Int(1))
+            inv = Or(Equals(s['pc'], Int(INIT)),
+                     And(Equals(s['s'], Times(r1, r1)),
+                         Equals(s['t'], Plus(Times(Int(2), s['r']), Int(1))),
+                         GE(s['r'], Int(0))))
+            return And(Not(Equals(s['pc'], Int(3))), inv,
+                       GE(s['n'], Int(0)), LT(s['n'], Int(B)))
+        return P
+
+
+    def seguro_por_inducao(w, B, kmax=3):
+        init, trans, _ = modelo(w, B)
+        for k in range(1, kmax + 1):
+            if k_induction(VARS, init, trans, prop_seguranca(w, B), k):
+                return k
+        return None
+    return inseguro, maior_B, seguro_por_inducao
+
+
+@app.cell
+def _(inseguro, maior_B, seguro_por_inducao):
+    _linhas = []
+    for _w in (4, 6, 8):
+        _q = math.isqrt(2**_w - 1)
+        _b = maior_B(_w)
+        _ins = inseguro(_w, _b + 1)
+        _linhas.append({
+            "w": _w,
+            "B_max (BMC)": _b,
+            "⌊√(2^w−1)⌋²": _q * _q,
+            "k-indução prova B_max seguro (k)": seguro_por_inducao(_w, _b),
+            "B_max+1: error em k passos": _ins[0] if _ins else None,
+            "n do contra-exemplo": _ins[1][0]['n'] if _ins else None,
+        })
+    # para w maior, só a prova por k-indução (o BMC ficaria demasiado longo)
+    _extra = [{"w": _w, "B = ⌊√(2^w−1)⌋²": math.isqrt(2**_w - 1) ** 2,
+               "k-indução prova seguro (k)":
+                   seguro_por_inducao(_w, math.isqrt(2**_w - 1) ** 2)}
+              for _w in (16, 32)]
+    mo.ui.table(_linhas), mo.md("Só a prova de segurança para `w` maior:"), mo.ui.table(_extra)
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    ## 4. Terminação
+
+    **Função de ranking:** `f(s) = M − s`.
+
+    - `f(s) >= 0` sempre (em `BitVec` sem sinal; em `Int` porque `¬ovf` garante `s' <= M`);
+    - em cada volta do ciclo `s' = s + t + 2 > s` (porque `t >= 0`), logo `f(s') < f(s)`.
+
+    Como `f` toma valores naturais e decresce estritamente a cada volta, o ciclo
+    só dá um número finito de voltas: acaba em `stop` ou em `error`.
+    A condição `f(s') < f(s)` é codificada em CHCs (cláusula `Falha`);
+    se o Spacer mostra que `Falha` é inacessível, o ranking decresce sempre.
+    A prova é independente de `B`.
+    """)
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    ## 4. Terminação
+
+    **Função de ranking:** `f(s) = M − s`.
+
+    - `f(s) >= 0` sempre (em `BitVec` sem sinal; em `Int` porque `¬ovf` garante `s' <= M`);
+    - em cada volta do ciclo `s' = s + t + 2 > s` (porque `t >= 0`), logo `f(s') < f(s)`.
+
+    Como `f` toma valores naturais e decresce estritamente a cada volta, o ciclo
+    só dá um número finito de voltas: acaba em `stop` ou em `error`.
+
+    Em CHCs, juntamos às cláusulas da ficha uma cláusula do ranking:
+
+    1. `Init ⇒ Inv`
+    2. `Inv ∧ Tr ⇒ Inv'`
+    3. `Inv ∧ Tr ∧ (volta do ciclo) ⇒ f(s') < f(s)`
+
+    Se o Spacer encontra `Inv` (`sat`), o ranking decresce sempre.
+    A prova é independente de `B`.
+    """)
+    return
+
+
+@app.cell
+def _(mk_ts, resultado, solve_horn, vc_termina):
+    _linhas = []
+    for _w in (4, 6, 8):
+        _q = math.isqrt(2**_w - 1)
+        for _tipo in ("int", "bv"):
+            _T, _ops = mk_ts(_w, _q * _q, _tipo)
+            _vc, _ = vc_termina(_T, _ops)
+            _res, _ = solve_horn(_vc)
+            _linhas.append({"w": _w, "tipo": _tipo,
+                            "ranking decresce sempre": resultado(_res)})
     mo.ui.table(_linhas)
-    return
-
-
-@app.cell
-def _(Raiz):
-    _p = Raiz(w=8, B=225)
-    _res = {k: (_p.kinduction_always(_p.invariante, k),
-                _p.kinduction_always(_p.seguranca, k)) for k in (1, 2, 3)}
-    mo.ui.table([{"k": k, "invariante": a, "segurança (B=225)": b}
-                 for k, (a, b) in _res.items()])
-    return 
-
-@app.cell(hide_code=True)
-def _():
-    mo.md(r"""
-    ## 5. Invariante do ciclo e limite de segurança
-
-    Depois de `k` iterações sem overflow, temos:
-
-    \[
-    r = k,\qquad t = 2k+1,\qquad s = (k+1)^2.
-    \]
-
-    A demonstração é por indução:
-
-    - para `k = 0`: `(r,s,t) = (0,1,1)`;
-    - se `s = (k+1)^2` e `t = 2k+1`, então
-      `t' = 2k+3` e
-      `s' = s+t' = (k+1)^2 + 2k+3 = (k+2)^2`.
-
-    Este é também o predicado que se obtém ao aplicar repetidamente o
-    `wp` da ficha 11 às atribuições da transição do ciclo.
-    """)
-    return
-
-
-
-
-@app.cell
-def _():
-    def limite_uint(w):
-        """Maior valor representável por um inteiro sem sinal de w bits."""
-        if w <= 0 or w % 2:
-            raise ValueError("w deve ser um inteiro positivo e par")
-        return (1 << w) - 1
-
-
-    def maior_B_seguro(w):
-        """
-        Maior B tal que todo n com 0 <= n < B evita overflow.
-
-        Se M = 2^w - 1 e q = floor(sqrt(M)), então Bmax = q^2.
-        """
-        q = math.isqrt(limite_uint(w))
-        return q * q
-
-
-    def primeiro_n_inseguro(w):
-        """O menor n para o qual existe uma execução com overflow."""
-        return maior_B_seguro(w)
-
-
-    resultados = []
-    for _w in (4, 8, 16, 32, 64):
-        m = limite_uint(_w)
-        q = math.isqrt(m)
-        resultados.append(
-            {
-                "w": _w,
-                "M = 2^w - 1": m,
-                "q = floor(sqrt(M))": q,
-                "B máximo seguro": maior_B_seguro(_w),
-                "primeiro n inseguro": primeiro_n_inseguro(_w),
-            }
-        )
-
-    mo.md(
-        "A fórmula candidata é "
-        r"""
-        \[
-        \boxed{B_{\max}(w)=\left\lfloor\sqrt{2^w-1}\right\rfloor^2}.
-        \]
-        """
-    ), mo.ui.table(resultados)
-    return limite_uint, maior_B_seguro
-
-
-@app.cell
-def _(limite_uint):
-    def executar(_w, n, max_iter=10_000):
-        """
-        Executa o programa com overflow explícito.
-
-        Retorna um dicionário com o local final e o traço dos estados
-        matemáticos antes do eventual overflow.
-        """
-        m = limite_uint(_w)
-        r, s, t = 0, 1, 1
-        trace = [(r, s, t)]
-
-        for _ in range(max_iter):
-            if s > n:
-                assert r * r <= n < (r + 1) * (r + 1)
-                return {"local": "stop", "trace": trace, "r": r, "s": s, "t": t}
-
-            novo_r = r + 1
-            novo_t = t + 2
-            novo_s = s + novo_t
-            if novo_s > m:
-                return {
-                    "local": "error",
-                    "trace": trace,
-                    "r": r,
-                    "s": s,
-                    "t": t,
-                    "soma": novo_s,
-                }
-
-            r, s, t = novo_r, novo_s, novo_t
-            trace.append((r, s, t))
-
-        raise RuntimeError("limite de iterações atingido")
-
-
-    def tabela_trace(resultado):
-        return mo.ui.table(
-            [
-                {"k": k, "r": r, "s": s, "t": t}
-                for k, (r, s, t) in enumerate(resultado["trace"])
-            ]
-        )
-
-
-    return executar, tabela_trace
-
-
-@app.cell
-def _(executar, limite_uint, maior_B_seguro, tabela_trace):
-    w_demo = 8
-    _b = maior_B_seguro(w_demo)
-    _seguro = executar(w_demo, _b - 1)
-    _inseguro = executar(w_demo, _b)
-
-    assert _seguro["local"] == "stop"
-    assert _inseguro["local"] == "error"
-
-    mo.md(
-        f"""
-        ## 6. Teste da fronteira para `w = {w_demo}`
-
-        Para `w = {w_demo}`:
-
-        - `2^w - 1 = {limite_uint(w_demo)}`;
-        - `B_max = {_b}`;
-        - no domínio seguro, `n = B_max - 1 = {_b - 1}`;
-        - no domínio inseguro, `n = B_max = {_b}`.
-
-        Assim, `B = B_max` significa `0 <= n < B_max`, enquanto
-        `B = B_max + 1` já permite escolher `n = B_max`.
-        """
-    ), mo.md("**Execução com `B = B_max`:** local final `" + _seguro["local"] + "`"), tabela_trace(_seguro), mo.md(
-        "**Execução com `B = B_max + 1`:** local final `" + _inseguro["local"] + "`"
-    ), tabela_trace(_inseguro)
-    return
-
-
-@app.cell(hide_code=True)
-def _():
-    mo.md(r"""
-    ## 7. Prova de segurança para `B_max`
-
-    Seja `M = 2^w - 1` e `q = floor(sqrt(M))`. Pela definição de raiz
-    inteira:
-
-    \[
-    q^2 \leq M < (q+1)^2.
-    \]
-
-    Para `B = q^2`, qualquer entrada satisfaz `n < q^2`.
-    Durante uma iteração sem overflow, o valor de `s` é um quadrado:
-
-    \[
-    s=(k+1)^2.
-    \]
-
-    Se a iteração fosse executada com `s <= n`, então:
-
-    \[
-    (k+1)^2=s\leq n<q^2,
-    \]
-
-    logo `k+1 < q`. O novo valor de `s` seria:
-
-    \[
-    s'=(k+2)^2\leq q^2\leq M.
-    \]
-
-    Portanto, a soma não pode provocar overflow. Como isto vale para
-    todas as iterações, `error` é inacessível para `B = B_max`.
-    """)
-    return
-
-
-@app.cell(hide_code=True)
-def _():
-    mo.md(r"""
-    ## 8. Prova de que `B_max + 1` é inseguro
-
-    Escolha:
-
-    \[
-    n=q^2=B_{\max}.
-    \]
-
-    Este valor é permitido quando `B=B_max+1`, pois `n < B`.
-    Antes da última iteração do ciclo, o estado é:
-
-    \[
-    r=q-1,\qquad s=q^2,\qquad t=2q-1.
-    \]
-
-    A guarda `s <= n` é verdadeira. Depois da atualização:
-
-    \[
-    s'=s+(t+2)=q^2+2q+1=(q+1)^2.
-    \]
-
-    Como `M < (q+1)^2`, temos `s' > M`; logo ocorre overflow.
-    Portanto, `error` é alcançável para `B=B_max+1`.
-
-    Conclusão:
-
-    \[
-    \boxed{B_{\max}(w)=
-    \left\lfloor\sqrt{2^w-1}\right\rfloor^2}
-    \]
-
-    é simultaneamente seguro para `B_max` e maximal, porque
-    `B_max+1` é inseguro.
-    """)
-    return
-
-
-@app.cell
-def _(executar, maior_B_seguro):
-    # Verificação independente por enumeração para vários w pequenos.
-    verificacoes = []
-    for _w in (2, 4, 6, 8, 10, 12):
-        _b = maior_B_seguro(_w)
-        _seguro = all(executar(_w, n)["local"] == "stop" for n in range(_b))
-        _contraexemplo = executar(_w, _b)["local"] == "error"
-        verificacoes.append(
-            {
-                "w": _w,
-                "B_max": _b,
-                "todos n < B_max seguros": _seguro,
-                "n = B_max produz error": _contraexemplo,
-            }
-        )
-
-    assert all(row["todos n < B_max seguros"] for row in verificacoes)
-    assert all(row["n = B_max produz error"] for row in verificacoes)
-    mo.md(
-        "## 9. Verificação por enumeração\n\n"
-        "A enumeração independente confirma a fórmula para larguras pequenas:"
-    ), mo.ui.table(verificacoes)
     return
 
 
