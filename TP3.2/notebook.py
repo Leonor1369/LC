@@ -186,19 +186,44 @@ def _():
 
 @app.cell
 def _(VARS, bmc_error, genTrace, modelo):
-    # Teste do modelo: um traço com w = 4 e B = 9, e BMC com B = 9 e B = 10
+    _nome_pc = {0: "INIT", 1: "LOOP", 2: "STOP", 3: "ERROR"}
+
+    # (a) Um traço de 5 transições com w = 4 e B = 9, só para ver o modelo a andar
     _init, _trans, _err = modelo(4, 9)
     _tr = genTrace(VARS, _init, _trans, 5)
+    _tabela_traco = [
+        {"passo": i, "local": _nome_pc[st["pc"]], "n": st["n"],
+         "r": st["r"], "s": st["s"], "t": st["t"]}
+        for i, st in enumerate(_tr)
+    ]
 
-    _linhas = []
-    for _B in (9, 10):
+    # (b) BMC: B_max = 9 (seguro) e B_max + 1 = 10 (inseguro) para w = 4
+    _tabela_bmc = []
+    for _B, _rotulo in ((9, "B_max (seguro)"), (10, "B_max + 1 (inseguro)")):
         _i, _t, _e = modelo(4, _B)
         _res = bmc_error(VARS, _i, _t, _e, 10)
-        _linhas.append({"w": 4, "B": _B,
-                        "error alcançável (k<=10)": _res is not None,
-                        "k": _res[0] if _res else None})
+        _tabela_bmc.append({
+            "B": _B,
+            "qual é este B": _rotulo,
+            "o BMC encontrou error?": "sim" if _res else "não (até 10 passos)",
+            "em quantos passos": _res[0] if _res else "-",
+            "n do contra-exemplo": _res[1][0]["n"] if _res else "-",
+        })
 
-    mo.md("### Teste do modelo (w = 4)"), mo.ui.table(_tr), mo.ui.table(_linhas)
+    mo.vstack([
+        mo.md("""
+        ### Teste do modelo (w = 4)
+
+        **(a) Um traço do SFOTS.** Cada linha é um estado; o `local` diz em que
+        ponto do CFA estamos. O solver escolhe um `n < 9` qualquer.
+        """),
+        mo.ui.table(_tabela_traco, selection=None),
+        mo.md("""
+        **(b) BMC à procura de `error`.** Para cada `B` o BMC tenta 1, 2, 3, ...
+        passos. Se encontra, mostra em quantos passos e qual o `n` que causa o overflow.
+        """),
+        mo.ui.table(_tabela_bmc, selection=None),
+    ])
     return
 
 
@@ -282,19 +307,143 @@ def _():
 
 @app.cell
 def _(verifica_invariante, wp_inseguro):
-    _linhas = []
+    _tabela_wp = []
     for _w in (4, 6, 8):
         _q = math.isqrt(2**_w - 1)
-        for _B in (_q * _q, _q * _q + 1):
-            _res = wp_inseguro(_w, _B, 2**(_w // 2) + 2)
-            _ind, _ini = verifica_invariante(_w, _q * _q)
-            _linhas.append({"w": _w, "B": _B, "wp*(error) a partir de init": _res[0],
-                            "voltas": _res[1], "n contra-exemplo": _res[2]})
-    _inv = [{"w": _w, **dict(zip(("I -> wp(loop,I)", "init estabelece I"),
-                                  verifica_invariante(_w, math.isqrt(2**_w - 1) ** 2)))}
-            for _w in (4, 6, 8, 16)]
-    mo.md("### wp por tentativas"), mo.ui.table(_linhas), \
-        mo.md("### Invariante `s=(r+1)², t=2r+1` com `B = B_max`"), mo.ui.table(_inv)
+        for _B, _rotulo in ((_q * _q, "B_max"), (_q * _q + 1, "B_max + 1")):
+            _estado, _voltas, _n = wp_inseguro(_w, _B, 2**(_w // 2) + 2)
+            _tabela_wp.append({
+                "w": _w,
+                "B": _B,
+                "qual é este B": _rotulo,
+                "conclusão": ("INSEGURO: existe n que chega a error"
+                              if _estado == "unsafe"
+                              else "nenhum erro encontrado (só até ao limite de tentativas)"),
+                "tentativas usadas": _voltas,
+                "n que dá overflow": _n if _n is not None else "-",
+            })
+
+    mo.vstack([
+        mo.md("""
+        ### wp por tentativas (ficha 11)
+
+        Cada tentativa alarga em 1 volta do ciclo o conjunto de estados que
+        chegam a `error`. **Se aparece um `n < B` nesse conjunto, o programa é
+        inseguro.** Se não aparece, só sabemos que não há erro *até ao limite de
+        tentativas*: isto **não prova** segurança. A prova vem da k-indução (parte 3)
+        e do invariante (secção seguinte).
+        """),
+        mo.ui.table(_tabela_wp, selection=None),
+    ])
+    return
+
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    ## 1c. O invariante do ciclo, explicado
+
+    **O que o invariante diz.** Depois de `k` voltas sem overflow:
+
+    ```text
+    r = k        t = 2k + 1        s = (k+1)²
+    ```
+
+    ou, escrito só com as variáveis do estado:
+
+    ```text
+    I  ≡  s = (r+1)²  ∧  t = 2r + 1  ∧  r >= 0  ∧  0 <= n < B     (quando pc ≠ INIT)
+    ```
+
+    **A ideia.** `s` é o *próximo quadrado perfeito* acima de `r²`, e `t` é a
+    diferença entre quadrados consecutivos. Em cada volta, `s` salta para o quadrado
+    seguinte: `s' = s + t + 2 = (r+1)² + (2r+1) + 2 = (r+2)²`. Por isso `s` percorre
+    1, 4, 9, 16, 25, ... e o ciclo para quando `s > n`, isto é, com `r = ⌊√n⌋`.
+
+    **Para que serve (porque é preciso).** Queremos provar *"nunca há overflow"*,
+    mas essa propriedade sozinha **não é indutiva**: o solver pode partir de um
+    estado `loop` qualquer, inalcançável na prática (por exemplo `s = M`, `t = M`),
+    onde a próxima soma estoura. O invariante exclui esses estados, e com ele a
+    prova fecha em 3 passos:
+
+    1. **Início:** `init ⇒ I`, porque `r, s, t = 0, 1, 1` e `1 = (0+1)²`, `1 = 2·0+1`.
+    2. **Preservação:** `I ∧ transição ⇒ I'`, porque `(r+2)² = (r+1)² + (2r+1) + 2`.
+    3. **Segurança:** `I ∧ s <= n ⇒ s + t + 2 <= M`. Com `B = q²` (`q = ⌊√M⌋`):
+       `s = (r+1)² <= n < q²` dá `r + 1 < q`, logo `s + t + 2 = (r+2)² <= q² <= M`.
+       Se `B = q² + 1`, o `n = q²` passa a ser permitido e dá `(q+1)² > M`: overflow.
+
+    As duas tabelas abaixo mostram isto na prática com `w = 4` (`M = 15`, `q = 3`,
+    `B_max = 9`): primeiro duas execuções concretas, depois a verificação com o solver.
+    """)
+    return
+
+
+@app.cell
+def _():
+    def _execucao(w, n):
+        """Executa o programa à mão (inteiros Python) e regista o invariante."""
+        M = 2**w - 1
+        r, s, t, k = 0, 1, 1, 0
+        linhas = []
+        while True:
+            guarda = s <= n
+            prox = s + t + 2
+            overflow = guarda and prox > M
+            linhas.append({
+                "volta k": k, "r": r, "s": s, "t": t,
+                "(r+1)²": (r + 1) ** 2, "2r+1": 2 * r + 1,
+                "I vale?": "sim" if (s == (r + 1) ** 2 and t == 2 * r + 1) else "NÃO",
+                "s <= n?": "sim" if guarda else "não",
+                "s+t+2": prox if guarda else "-",
+                "overflow (> M)?": ("SIM" if overflow else "não") if guarda else "-",
+                "próximo local": ("ERROR" if overflow else "LOOP") if guarda else "STOP",
+            })
+            if not guarda or overflow:
+                return linhas
+            r, t, s, k = r + 1, t + 2, prox, k + 1
+
+    mo.vstack([
+        mo.md("""
+        ### O invariante numa execução (w = 4, M = 15)
+
+        **`n = 8`** (permitido com `B = 9`): `s` percorre 1, 4, 9 e o programa
+        pára em `STOP` com `r = 2 = ⌊√8⌋`. Em todas as linhas `I` vale e nunca há overflow.
+        """),
+        mo.ui.table(_execucao(4, 8), selection=None),
+        mo.md("""
+        **`n = 9`** (só permitido com `B = 10 = B_max + 1`): na volta 2 temos `s = 9 <= n`
+        e a soma seguinte seria `9 + 5 + 2 = 16 > 15`. É o overflow que torna `B_max + 1`
+        inseguro. Repara que `I` ainda vale na linha onde o erro acontece: o invariante
+        descreve os estados, e `n = 9` é que já não cabe no limite `B`.
+        """),
+        mo.ui.table(_execucao(4, 9), selection=None),
+    ])
+    return
+
+
+@app.cell
+def _(verifica_invariante):
+    _tabela_inv = []
+    for _w in (4, 6, 8, 16):
+        _q = math.isqrt(2**_w - 1)
+        _ind, _ini = verifica_invariante(_w, _q * _q)
+        _tabela_inv.append({
+            "w": _w,
+            "B = B_max": _q * _q,
+            "1. início: init ⇒ I": "✓" if _ini else "✗",
+            "2. preservação: I ⇒ wp(loop, I)": "✓" if _ind else "✗",
+        })
+    mo.vstack([
+        mo.md("""
+        ### Verificação do invariante com o solver
+
+        `✓` = o solver provou (a fórmula negada é insatisfazível). `wp(loop, I)`
+        junta as duas condições: *"se o ciclo corre, `I` mantém-se"* e *"o ciclo nunca
+        vai para `error`"*, por isso o passo 2 inclui a prova de ausência de overflow
+        (passo 3).
+        """),
+        mo.ui.table(_tabela_inv, selection=None),
+    ])
     return
 
 
@@ -485,28 +634,44 @@ def _():
 def _(inverso, mk_ts, resultado, solve_horn, vc_gen):
     import time
 
-    def _medir(T):
+    def _medir(T, esperado):
+        """Corre o Spacer e devolve um texto: ícone, resultado e tempo."""
         t0 = time.time()
         vc, _ = vc_gen(T)
         res, _ans = solve_horn(vc)
-        return f"{resultado(res)} ({time.time() - t0:.1f}s)"
+        r = resultado(res)
+        icone = "✅" if r == esperado else ("⚠️" if r == "unknown" else "❌")
+        return f"{icone} {r} ({time.time() - t0:.1f}s)"
 
-    _linhas = []
+    _tabela_chc = []
     for _w in (4, 6, 8):
         _q = math.isqrt(2**_w - 1)
-        for _B in (_q * _q, _q * _q + 1):
-            for _tipo in ("bv", "int"):
+        for _B, _rotulo, _esp in ((_q * _q, "B_max", "safe"),
+                                  (_q * _q + 1, "B_max + 1", "unsafe")):
+            for _tipo in ("int", "bv"):
                 _T, _ = mk_ts(_w, _B, _tipo)
-                _linhas.append({"w": _w, "B": _B, "tipo": _tipo,
-                                "pós (Ts)": _medir(_T),
-                                "pré (Ts inverso)": _medir(inverso(_T))})
-    mo.md("""
-    ### Resultados (timeout de 5 s)
+                _tabela_chc.append({
+                    "w": _w, "B": _B, "qual é este B": _rotulo,
+                    "tipo": _tipo,
+                    "resultado esperado": _esp,
+                    "pós-condições (Ts)": _medir(_T, _esp),
+                    "pré-condições (Ts inverso)": _medir(inverso(_T), _esp),
+                })
 
-    `safe` = Spacer encontrou `Inv` (`sat`), logo `error` é inacessível;
-    `unsafe` = `unsat`, existe execução com overflow;
-    `unknown` = o Spacer não decidiu no tempo dado.
-    """), mo.ui.table(_linhas)
+    mo.vstack([
+        mo.md("""
+        ### Resultados dos CHCs (timeout de 5 s por sistema)
+
+        Cada linha corre os **dois** sistemas para o mesmo `w`, `B` e tipo.
+
+        - **`safe`**: o Spacer encontrou um invariante `Inv` (`sat`), logo `error` é inacessível.
+        - **`unsafe`**: o Spacer provou que não há invariante (`unsat`): existe execução com overflow.
+        - **`unknown`**: o Spacer não decidiu no tempo dado. **É o limite a documentar.**
+        - ✅ = coincide com o resultado esperado; ⚠️ = `unknown`; ❌ = contradiz o esperado.
+        - `int` = inteiros matemáticos (overflow escrito à mão); `bv` = `BitVec` de `w` bits.
+        """),
+        mo.ui.table(_tabela_chc, selection=None),
+    ])
     return
 
 
@@ -516,8 +681,30 @@ def _(mk_ts, solve_horn, vc_gen):
     _T, _ = mk_ts(4, 9, "int")
     _vc, _inv = vc_gen(_T)
     _res, _ans = solve_horn(_vc)
-    mo.md("### Invariante encontrado pelo Spacer (`w=4`, `B=9`, `Int`)\n\n```\n"
-          + str(_ans.eval(_inv)) + "\n```")
+    mo.md(
+        "### O invariante que o Spacer descobre (`w = 4`, `B = 9`, `Int`)\n\n"
+        "Fórmula devolvida por `ans.eval(Inv)` (pode variar um pouco com a versão do Z3):\n\n"
+        "```\n" + str(_ans.eval(_inv)) + "\n```\n\n"
+        + """
+**Como se lê.** É uma conjunção de cláusulas. Uma cláusula
+`Or(Not(A), Not(B), Not(C))` equivale a `¬(A ∧ B ∧ C)`: diz que a região `A ∧ B ∧ C`
+**não é alcançável**. Com `pc >= 1` a significar "já saímos de `INIT`" e `pc >= 3` a
+significar "estamos em `ERROR`", as cláusulas dividem-se em três tipos:
+
+1. **`Not(n >= 9)`**: a entrada respeita `n < B`.
+2. **`Not(pc >= 3)`**: nunca se está em `ERROR`. É a propriedade de segurança.
+3. **Desigualdades entre `n`, `s`, `t` com `pc >= 1`**: excluem os estados de `loop`
+   a partir dos quais a próxima soma excederia `M = 15`. São o que torna a
+   segurança *indutiva*.
+
+**Diferença para o invariante à mão (secção 1c).** O do Spacer **não fala em
+quadrados perfeitos**: é um conjunto de desigualdades lineares com constantes que
+dependem de `w` e `B` (aparecem 14, 10, 12 e 9, que vêm de `M = 15` e `B = 9`).
+Funciona para este caso concreto, mas não explica *porquê* é seguro nem
+generaliza para outros `w`. O invariante `s = (r+1)²`, `t = 2r+1` é mais curto,
+vale para qualquer `w` e dá a prova matemática da parte 3.
+"""
+    )
     return
 
 
@@ -593,44 +780,53 @@ def _(INIT, VARS, bmc_error, k_induction, modelo):
 
 @app.cell
 def _(inseguro, maior_B, seguro_por_inducao):
-    _linhas = []
+    _tabela_b = []
     for _w in (4, 6, 8):
         _q = math.isqrt(2**_w - 1)
         _b = maior_B(_w)
         _ins = inseguro(_w, _b + 1)
-        _linhas.append({
+        _k = seguro_por_inducao(_w, _b)
+        _tabela_b.append({
             "w": _w,
-            "B_max (BMC)": _b,
-            "⌊√(2^w−1)⌋²": _q * _q,
-            "k-indução prova B_max seguro (k)": seguro_por_inducao(_w, _b),
-            "B_max+1: error em k passos": _ins[0] if _ins else None,
-            "n do contra-exemplo": _ins[1][0]['n'] if _ins else None,
+            "B_max encontrado (BMC + bissecção)": _b,
+            "fórmula ⌊√(2^w−1)⌋²": _q * _q,
+            "coincidem?": "✓" if _b == _q * _q else "✗",
+            "B_max é seguro? (k-indução)": f"✓ com k = {_k}" if _k else "✗ não provado",
+            "B_max + 1 é inseguro? (BMC)":
+                f"✓ error em {_ins[0]} passos" if _ins else "✗",
+            "n do contra-exemplo": _ins[1][0]["n"] if _ins else "-",
         })
-    # para w maior, só a prova por k-indução (o BMC ficaria demasiado longo)
-    _extra = [{"w": _w, "B = ⌊√(2^w−1)⌋²": math.isqrt(2**_w - 1) ** 2,
-               "k-indução prova seguro (k)":
-                   seguro_por_inducao(_w, math.isqrt(2**_w - 1) ** 2)}
-              for _w in (16, 32)]
-    mo.ui.table(_linhas), mo.md("Só a prova de segurança para `w` maior:"), mo.ui.table(_extra)
-    return
 
+    # para w maior só fazemos a prova de segurança (o BMC ficaria demasiado longo)
+    _tabela_grande = []
+    for _w in (16, 32):
+        _B = math.isqrt(2**_w - 1) ** 2
+        _k = seguro_por_inducao(_w, _B)
+        _tabela_grande.append({
+            "w": _w,
+            "B = ⌊√(2^w−1)⌋²": _B,
+            "B é seguro? (k-indução)": f"✓ com k = {_k}" if _k else "✗ não provado",
+        })
 
-@app.cell(hide_code=True)
-def _():
-    mo.md(r"""
-    ## 4. Terminação
+    mo.vstack([
+        mo.md("""
+        ### Resultado da parte 3
 
-    **Função de ranking:** `f(s) = M − s`.
-
-    - `f(s) >= 0` sempre (em `BitVec` sem sinal; em `Int` porque `¬ovf` garante `s' <= M`);
-    - em cada volta do ciclo `s' = s + t + 2 > s` (porque `t >= 0`), logo `f(s') < f(s)`.
-
-    Como `f` toma valores naturais e decresce estritamente a cada volta, o ciclo
-    só dá um número finito de voltas: acaba em `stop` ou em `error`.
-    A condição `f(s') < f(s)` é codificada em CHCs (cláusula `Falha`);
-    se o Spacer mostra que `Falha` é inacessível, o ranking decresce sempre.
-    A prova é independente de `B`.
-    """)
+        - **B_max encontrado:** o BMC procura `error` para um `B` dado; a bissecção
+          sobe/desce `B` até ao maior valor sem erro.
+        - **B_max é seguro:** a k-indução prova (para todos os traços, não só até `k`
+          passos) que `error` é inacessível. `k = 1` significa que o invariante é
+          indutivo logo ao primeiro passo.
+        - **B_max + 1 é inseguro:** o BMC encontra um traço até `error`; o `n` do
+          contra-exemplo é sempre `B_max`.
+        """),
+        mo.ui.table(_tabela_b, selection=None),
+        mo.md("""
+        Para `w` maior só mostramos a prova de segurança (a k-indução é rápida;
+        o BMC precisaria de `2^(w/2)` passos):
+        """),
+        mo.ui.table(_tabela_grande, selection=None),
+    ])
     return
 
 
@@ -661,16 +857,33 @@ def _():
 
 @app.cell
 def _(mk_ts, resultado, solve_horn, vc_termina):
-    _linhas = []
+    _tabela_term = []
     for _w in (4, 6, 8):
         _q = math.isqrt(2**_w - 1)
         for _tipo in ("int", "bv"):
             _T, _ops = mk_ts(_w, _q * _q, _tipo)
             _vc, _ = vc_termina(_T, _ops)
             _res, _ = solve_horn(_vc)
-            _linhas.append({"w": _w, "tipo": _tipo,
-                            "ranking decresce sempre": resultado(_res)})
-    mo.ui.table(_linhas)
+            _r = resultado(_res)
+            _tabela_term.append({
+                "w": _w,
+                "tipo": _tipo,
+                "resultado do Spacer": _r,
+                "o ranking M − s decresce sempre?":
+                    "✅ sim (o ciclo termina)" if _r == "safe"
+                    else "⚠️ o Spacer não decidiu" if _r == "unknown"
+                    else "❌ não",
+            })
+    mo.vstack([
+        mo.md("""
+        ### Resultado da terminação
+
+        Aqui `safe` quer dizer que o Spacer encontrou um `Inv` que cumpre também a
+        cláusula do ranking, ou seja, `M − s` decresce estritamente a cada volta.
+        A prova não depende de `B`; usámos `B = B_max` só para fixar um valor.
+        """),
+        mo.ui.table(_tabela_term, selection=None),
+    ])
     return
 
 
