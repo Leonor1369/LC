@@ -23,6 +23,15 @@ Como `t` é atualizado antes de `s`, a atualização do ciclo é
 `t' = t + 2` e `s' = s + t' = s + t + 2`. O modelo usa BitVecs e alarga
 as somas da guarda de overflow para detetar o wraparound explicitamente.
 
+As variáveis são inteiros sem sinal de $$\,w\,$$ bits (com $$w$$par). Considera-se estado de erro o “overflow” na soma $$\,s+t\,$$.
+
+Pretende-se:
+
+1. Identificar o CFA que representa o programa: os locais, as guardas, o transformador de predicados “weakest pre-condition” de cada local e os locais `error` e `stop`.
+2. Escrever os dois sistemas de CHCs , o orientado às pré-condições e o orientado às pós-condições. Tentar resolvê-los com o Spacer em `BitVec`, para $$\,w\,$$ pequeno, e em `Int`; documentar os limites encontrados.
+3. Determinar o maior $$\,\mathsf{B}\,$$, em função de $$\,w\,$$, para o qual o local `error` é inacessível. Provar que o programa é seguro para esse $$\,\mathsf{B}\,$$ e inseguro para $$\,\mathsf{B}+1$$.
+4. Provar que o programa termina sempre, usando uma função de “ranking” codificada em CHCs ou a metodologia dos “look-aheads”.
+
 ## Conteúdo do notebook
 
 O ficheiro [`notebook.py`](./notebook.py) está organizado nesta sequência:
