@@ -41,6 +41,103 @@ def _(mo):
     * $\mathsf{passar}_i \equiv \neg w_i \land \neg c_i \land t_i \land \neg t_i' \land t_j'$
     * (alínea 4) $\mathsf{regenerar}_i \equiv w_i \land \neg t_i \land t_i'$
 
-    > **Ficheiros.** Este notebook precisa do `pdr_lia.py` do repositório LC na mesma pasta.
+
     """)
     return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    ## 1. O SFOTS em Z3, parametrizado por $N$
+
+    A classe `Anel` guarda $N$ e sabe construir $\mathsf{I}$, $\mathsf{T}$ e $\mathsf{E}$ sobre
+    qualquer cópia ("clone") das variáveis. O operador $\mathsf{next}$ é implementado por
+    `estado(suf)`: cria as variáveis `w0_suf, c0_suf, t0_suf, ...`. Como o nome depende só do
+    sufixo, `estado(3)` dá sempre as mesmas variáveis: é determinístico.
+    """)
+    return
+
+@app.cell
+def _(z3):
+    class Anel:
+        """SFOTS proposicional do anel com N processos.
+        recuperacao=True junta a regra 'regenerar' (alínea 4)."""
+
+        def __init__(self, N, recuperacao=False):
+            assert N >= 2
+            self.N = N
+            self.recuperacao = recuperacao
+            # nomes das variáveis base: w0, c0, t0, w1, c1, t1, ...
+            self.nomes = [v + str(i) for i in range(N) for v in "wct"]
+
+        def estado(self, suf):
+            """Operador next: cópia das variáveis com sufixo suf (dicionário nome -> Bool)."""
+            return {n: z3.Bool(n + "_" + str(suf)) for n in self.nomes}
+
+        def vars(self, s):
+            """Lista das variáveis de uma cópia, sempre pela mesma ordem."""
+            return [s[n] for n in self.nomes]
+
+        def init(self, s):
+            """I: todos inativos, só o processo 0 tem o testemunho."""
+            conds = []
+            for i in range(self.N):
+                conds.append(z3.Not(s["w" + str(i)]))
+                conds.append(z3.Not(s["c" + str(i)]))
+                if i == 0:
+                    conds.append(s["t0"])
+                else:
+                    conds.append(z3.Not(s["t" + str(i)]))
+            return z3.And(conds)
+
+        def erro(self, s):
+            """E: dois processos na secção crítica."""
+            pares = []
+            for i in range(self.N):
+                for j in range(i + 1, self.N):
+                    pares.append(z3.And(s["c" + str(i)], s["c" + str(j)]))
+            return z3.Or(pares)
+
+        def mantem(self, s, p, mudam):
+            """As variáveis que não estão em 'mudam' ficam com o mesmo valor."""
+            return [p[n] == s[n] for n in self.nomes if n not in mudam]
+
+        def regras(self, s, p):
+            """Lista de pares (nome da regra, fórmula T_regra(s, p))."""
+            R = []
+            for i in range(self.N):
+                w, c, t = s["w%d" % i], s["c%d" % i], s["t%d" % i]
+                wp, cp, tp = p["w%d" % i], p["c%d" % i], p["t%d" % i]
+                tjp = p["t%d" % ((i + 1) % self.N)]
+                inativo = z3.And(z3.Not(w), z3.Not(c))
+                W, C, T, TJ = "w%d" % i, "c%d" % i, "t%d" % i, "t%d" % ((i + 1) % self.N)
+
+                R.append(("pedir%d" % i,
+                          z3.And(inativo, wp, z3.Not(cp), *self.mantem(s, p, {W, C}))))
+                R.append(("entrar%d" % i,
+                          z3.And(w, t, z3.Not(wp), cp, *self.mantem(s, p, {W, C}))))
+                R.append(("sair%d" % i,
+                          z3.And(c, z3.Not(wp), z3.Not(cp), z3.Not(tp), tjp,
+                                 *self.mantem(s, p, {W, C, T, TJ}))))
+                R.append(("passar%d" % i,
+                          z3.And(inativo, t, z3.Not(tp), tjp, *self.mantem(s, p, {T, TJ}))))
+                if self.recuperacao:
+                    R.append(("regenerar%d" % i,
+                              z3.And(w, z3.Not(t), tp, *self.mantem(s, p, {T}))))
+            return R
+
+        def trans(self, s, p):
+            """T: disjunção de todas as regras (move-se um único processo)."""
+            return z3.Or([f for _, f in self.regras(s, p)])
+
+        def invariante_manual(self, s):
+            """O invariante que se espera: no máximo um testemunho, e c_i → t_i."""
+            conds = []
+            for i in range(self.N):
+                for j in range(i + 1, self.N):
+                    conds.append(z3.Not(z3.And(s["t%d" % i], s["t%d" % j])))
+                conds.append(z3.Implies(s["c%d" % i], s["t%d" % i]))
+            return z3.And(conds)
+
+    return (Anel,)
