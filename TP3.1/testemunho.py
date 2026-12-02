@@ -141,3 +141,75 @@ def _(z3):
             return z3.And(conds)
 
     return (Anel,)
+@app.cell
+def _(z3):
+    def mostra(S, m, s):
+        """Estado legível: I (inativo), W (à espera), C (secção crítica), '*' = tem testemunho."""
+        partes = []
+        for i in range(S.N):
+            def v(n):
+                return z3.is_true(m.eval(s[n + str(i)], model_completion=True))
+            e = "I"
+            if v("w"):
+                e = "W"
+            if v("c"):
+                e = "WC" if v("w") else "C"
+            partes.append(e + ("*" if v("t") else ""))
+        return " ".join(partes)
+
+    def regra_usada(S, m, s, p):
+        """Nome da regra que o modelo m usa na transição s -> p."""
+        for nome, f in S.regras(s, p):
+            if z3.is_true(m.eval(f, model_completion=True)):
+                return nome
+
+    def valido(f):
+        """f é tautologia sse SAT(¬f) = ∅."""
+        sol = z3.Solver()
+        sol.add(z3.Not(f))
+        return sol.check() == z3.unsat
+
+    def verifica_invariante(S, inv):
+        """Verificação independente de um invariante inv (função estado -> fórmula):
+        I → inv,  inv ∧ T → inv',  inv → ¬E."""
+        s, p = S.estado("va"), S.estado("vb")
+        return {"I → Inv": valido(z3.Implies(S.init(s), inv(s))),
+                "Inv ∧ T → Inv'": valido(z3.Implies(z3.And(inv(s), S.trans(s, p)), inv(p))),
+                "Inv → ¬E": valido(z3.Implies(inv(s), z3.Not(S.erro(s))))}
+
+    def tamanho(f):
+        """Dimensão de uma fórmula: número de nós distintos (DAG)."""
+        vistos, pilha = set(), [f]
+        while pilha:
+            e = pilha.pop()
+            if e.get_id() not in vistos:
+                vistos.add(e.get_id())
+                pilha.extend(e.children())
+        return len(vistos)
+
+    return mostra, regra_usada, tamanho, valido, verifica_invariante
+
+
+@app.cell
+def _(mostra, regra_usada, z3):
+    def bmc(S, kmax=20):
+        """BMC: traço de erro mais curto com até kmax transições (ou None)."""
+        E = [S.estado(0)]
+        sol = z3.Solver()
+        sol.add(S.init(E[0]))
+        for k in range(kmax + 1):
+            sol.push()
+            sol.add(S.erro(E[k]))
+            if sol.check() == z3.sat:
+                m = sol.model()
+                traco = [{"passo": 0, "regra": "(início)", "estado": mostra(S, m, E[0])}]
+                for i in range(k):
+                    traco.append({"passo": i + 1, "regra": regra_usada(S, m, E[i], E[i + 1]),
+                                  "estado": mostra(S, m, E[i + 1])})
+                return traco
+            sol.pop()
+            E.append(S.estado(k + 1))
+            sol.add(S.trans(E[k], E[k + 1]))
+        return None
+
+    return (bmc,)
