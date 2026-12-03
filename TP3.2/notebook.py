@@ -38,7 +38,7 @@ def _():
 
     **Locais:** `INIT`, `LOOP`, `STOP`, `ERROR`.
 
-    | aresta | guarda | efeito |
+    | transição | condição | efeito |
     |---|---|---|
     | `INIT → LOOP` | `0 <= n < B` | `r, s, t := 0, 1, 1` |
     | `LOOP → LOOP` | `s <= n ∧ ¬ovf` | `r, t, s := r+1, t+2, s+t+2` |
@@ -57,6 +57,15 @@ def _():
 
     `W(loop)` é recursivo (por causa do ciclo), logo só se calcula como limite
     de aproximações: `W_k(l)` = estados de `l` que chegam a `error` em **no máximo `k` arestas**.
+
+    **Intuição:** começamos no destino (`error = True`, `stop = False`) e
+    percorremos as arestas para trás. Para cada aresta, juntamos a sua guarda
+    à condição do destino; se houver atribuições, substituímos as variáveis
+    pelos valores novos. No `loop`, há erro se a guarda do ciclo e `ovf`
+    forem verdadeiros agora, **ou** se a iteração for segura e o estado
+    atualizado puder chegar ao erro. `wp("init", k)` aplica ainda a guarda
+    `0 <= n < B` e a inicialização `r,s,t = 0,1,1`. O solver procura um `n`
+    que satisfaça essa fórmula: se encontrar, temos um contraexemplo.
 
     **Como se prova com o solver.** `B` é seguro sse `W_k(init)` é insatisfazível
     para um `k` que cubra todas as execuções. Cada volta sem overflow exige `(r+2)² <= M`,
@@ -181,6 +190,19 @@ def _():
 
     - **Pós-condições:** o sistema normal (`Init` = entrada, `Bad` = `error`), `Inv` = estados alcançáveis.
     - **Pré-condições:** o sistema **inverso** (`Init := Bad`, `Bad := Init`, `Tr` ao contrário), `Inv` = estados que chegam a `error`.
+
+    **Por que testar `Int` e `BitVec`?** `BitVec(w)` representa diretamente
+    palavras de `w` bits: as operações aritméticas fazem wraparound. Para
+    detetar o overflow antes desse wraparound, o modelo alarga `s` e `t`
+    temporariamente e compara a soma com `M`; a transição para `ERROR`
+    representa esse caso. Já `Int` representa inteiros matemáticos, por isso
+    o mesmo comportamento tem de ser modelado explicitamente com a guarda
+    `s + t + 2 > M` e com a restrição `0 <= n < B`. Mantemos os dois: `BitVec`
+    aproxima-se diretamente da representação do enunciado, enquanto `Int`
+    permite comparar se a aritmética inteira facilita a resolução pelo
+    Spacer. Se derem resultados diferentes, é preciso verificar a codificação
+    e os limites de tempo; não se deve concluir que o programa mudou de
+    comportamento.
     """)
 
 
