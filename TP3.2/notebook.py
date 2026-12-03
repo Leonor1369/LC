@@ -63,72 +63,69 @@ def _():
     logo há no máximo `q - 1` voltas (`q = ⌊√M⌋`) e qualquer execução tem no máximo
     `q + 1` arestas (`init→loop`, as voltas, e a aresta final). Usamos `k = q + 2`.
     Se `W_k(init)` for satisfazível, o modelo dá o `n` do contra-exemplo.
-        """)
+    """)
+
+
+@app.class_definition
+class CFA:
+    """CFA do programa: locais, arestas (guarda + atribuições) e wp."""
+
+    def __init__(self, w, B):
+        self.w, self.B, self.M = w, B, 2**w - 1
+        n, r, s, t = z3.Ints("n r s t")
+        self.n = n
+        ovf = s + t + 2 > self.M
+        self.locais = ["init", "loop", "stop", "error"]
+        # (origem, guarda, atribuições simultâneas, destino)
+        self.arestas = [
+            ("init", z3.And(n >= 0, n < B), {r: z3.IntVal(0), s: z3.IntVal(1), t: z3.IntVal(1)}, "loop"),
+            ("loop", z3.And(s <= n, z3.Not(ovf)), {r: r + 1, t: t + 2, s: s + t + 2}, "loop"),
+            ("loop", s > n, {}, "stop"),
+            ("loop", z3.And(s <= n, ovf), {}, "error"),
+        ]
+
+    def wp(self, local, k):
+        """W_k(local): chega a error em <= k arestas. error = True, stop = False."""
+        if local == "error":
+            return z3.BoolVal(True)
+        if local == "stop" or k == 0:
+            return z3.BoolVal(False)
+        partes = []
+        for origem, guarda, atrib, destino in self.arestas:
+            if origem == local:
+                seguinte = self.wp(destino, k - 1)
+                if atrib:
+                    seguinte = z3.substitute(seguinte, *atrib.items())  # wp = substituição
+                partes.append(z3.And(guarda, seguinte))
+        return z3.Or(partes)
+
+    def contra_exemplo(self, k):
+        """Devolve um n < B que chega a error em <= k arestas, ou None."""
+        sol = z3.Solver()
+        sol.add(self.wp("init", k))
+        if sol.check() == z3.sat:
+            return sol.model()[self.n].as_long()
+        return None
+
+    def k_cobre_tudo(self):
+        """Majorante do nº de arestas de qualquer execução (ver texto)."""
+        return math.isqrt(self.M) + 2
+
+    def seguro(self):
+        """Prova: nenhum n < B chega a error."""
+        return self.contra_exemplo(self.k_cobre_tudo()) is None
+
+    def menor_k_inseguro(self):
+        """Menor k para o qual W_k(init) é satisfazível (dá o n e o nº de arestas)."""
+        for k in range(1, self.k_cobre_tudo() + 1):
+            n = self.contra_exemplo(k)
+            if n is not None:
+                return k, n
+        return None
 
 
 @app.cell
 def _():
-    class CFA:
-        """CFA do programa: locais, arestas (guarda + atribuições) e wp."""
-
-        def __init__(self, w, B):
-            self.w, self.B, self.M = w, B, 2**w - 1
-            n, r, s, t = z3.Ints("n r s t")
-            self.n = n
-            ovf = s + t + 2 > self.M
-            self.locais = ["init", "loop", "stop", "error"]
-            # (origem, guarda, atribuições simultâneas, destino)
-            self.arestas = [
-                ("init", z3.And(n >= 0, n < B), {r: z3.IntVal(0), s: z3.IntVal(1), t: z3.IntVal(1)}, "loop"),
-                ("loop", z3.And(s <= n, z3.Not(ovf)), {r: r + 1, t: t + 2, s: s + t + 2}, "loop"),
-                ("loop", s > n, {}, "stop"),
-                ("loop", z3.And(s <= n, ovf), {}, "error"),
-            ]
-
-        def wp(self, local, k):
-            """W_k(local): chega a error em <= k arestas. error = True, stop = False."""
-            if local == "error":
-                return z3.BoolVal(True)
-            if local == "stop" or k == 0:
-                return z3.BoolVal(False)
-            partes = []
-            for origem, guarda, atrib, destino in self.arestas:
-                if origem == local:
-                    seguinte = self.wp(destino, k - 1)
-                    if atrib:
-                        seguinte = z3.substitute(seguinte, *atrib.items())  # wp = substituição
-                    partes.append(z3.And(guarda, seguinte))
-            return z3.Or(partes)
-
-        def contra_exemplo(self, k):
-            """Devolve um n < B que chega a error em <= k arestas, ou None."""
-            sol = z3.Solver()
-            sol.add(self.wp("init", k))
-            if sol.check() == z3.sat:
-                return sol.model()[self.n].as_long()
-            return None
-
-        def k_cobre_tudo(self):
-            """Majorante do nº de arestas de qualquer execução (ver texto)."""
-            return math.isqrt(self.M) + 2
-
-        def seguro(self):
-            """Prova: nenhum n < B chega a error."""
-            return self.contra_exemplo(self.k_cobre_tudo()) is None
-
-        def menor_k_inseguro(self):
-            """Menor k para o qual W_k(init) é satisfazível (dá o n e o nº de arestas)."""
-            for k in range(1, self.k_cobre_tudo() + 1):
-                n = self.contra_exemplo(k)
-                if n is not None:
-                    return k, n
-            return None
-
-    return (CFA,)
-
-
-@app.cell
-def _(CFA):
     _linhas = []
     for _w in (4, 6, 8, 12):
         _q = math.isqrt(2**_w - 1)
@@ -152,6 +149,21 @@ def _(CFA):
         """),
         mo.ui.table(_linhas, selection=None),
     ])
+
+
+@app.cell
+def _():
+    _c = CFA(4, 9)   # w = 4: M = 15
+    _txt = "\n\n".join(
+        f"W_{k}(loop) = " + str(z3.simplify(_c.wp("loop", k))).replace("\n", " ")
+        for k in (1, 2)
+    )
+    mo.md(
+        "### wp simbólico de `loop` (`w = 4`)\n\n"
+        "`W_1`: error em 1 aresta (`s <= n` e overflow). `W_2` acrescenta os estados "
+        "que dão uma volta sem overflow e depois overflow.\n\n"
+        "```\n" + _txt + "\n```"
+    )
 
 
 @app.cell(hide_code=True)
@@ -254,7 +266,7 @@ def _():
         res = s.check()
         return "safe" if res == z3.sat else "unsafe" if res == z3.unsat else "unknown"
 
-    return Ts, inverso, mk_ts, spacer, vc_gen
+    return inverso, mk_ts, spacer, vc_gen
 
 
 @app.cell
@@ -282,7 +294,6 @@ def _(inverso, mk_ts, spacer, vc_gen):
         mo.md("""
         ### Resultados (timeout 5 s por sistema)
 
-        ✅ = igual ao esperado · ⚠️ = `unknown` (**limite do Spacer**) · ❌ = contradiz o esperado.
         `B` é o `B_max` e `B_max + 1` da parte 3.
 
         **Limites observados** (podem variar com a máquina/versão do Z3):
@@ -422,6 +433,12 @@ def _():
     - `Inv ∧ Tr ∧ volta ⇒ f(s') < f(s)`
 
     Se o Spacer devolver `sat`, existe um `Inv` que as satisfaz a todas. A prova não depende de `B`.
+
+    O look-ahead seria:
+    O look-ahead é mais trabalhoso aqui. A ideia é desenrolar o ciclo k vezes e provar que ao
+    fim de k passos já se está em stop ou error. Isso exige escolher um k que depende de w (aqui q + 2),
+    e a fórmula cresce com w. A prova também fica mais difícil de explicar no relatório.
+    A classe CFA já tem a maior parte da maquinaria, mas seria código extra para chegar ao mesmo resultado.
     """)
 
 
@@ -443,8 +460,8 @@ def _(mk_ts, spacer, vc_gen):
             _r = spacer(vc_termina(mk_ts(_w, _q * _q, _tipo)))
             _linhas.append({
                 "w": _w, "tipo": _tipo, "Spacer": _r,
-                "termina?": {"safe": "✅ sim", "unsafe": "❌ não",
-                             "unknown": "⚠️ unknown"}[_r],
+                "termina?": {"safe": "sim", "unsafe": "não",
+                             "unknown": "unknown"}[_r],
             })
 
     mo.vstack([
