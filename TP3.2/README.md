@@ -1,12 +1,7 @@
-# TP3.2 — Raiz quadrada inteira como SFOTS
+# TP3.2 — Raiz quadrada inteira como CFA/SFOTS
 
-Este trabalho modela o programa de raiz quadrada inteira como um sistema
-de transições finitas (SFOTS), com inteiros sem sinal de `w` bits. O
-objetivo principal do notebook é estudar o overflow na atualização de `s`
-e determinar o maior limite `B` para o qual o estado `ERROR` não é
-alcançável.
-
-## Programa modelado
+O notebook modela e verifica o programa de raiz quadrada inteira para
+inteiros sem sinal de `w` bits:
 
 ```text
 INPUT n
@@ -19,59 +14,70 @@ OUTPUT r
 assert r^2 <= n < (r+1)^2
 ```
 
-Como `t` é atualizado antes de `s`, a atualização do ciclo é
-`t' = t + 2` e `s' = s + t' = s + t + 2`. O modelo usa BitVecs e alarga
-as somas da guarda de overflow para detetar o wraparound explicitamente.
+Como `t` é atualizado antes de `s`, uma iteração calcula
+`t' = t + 2` e `s' = s + t + 2`. Seja `M = 2^w - 1`; ocorre overflow
+quando `s + t + 2 > M`.
 
-As variáveis são inteiros sem sinal de $$\,w\,$$ bits (com $$w$$par). Considera-se estado de erro o “overflow” na soma $$\,s+t\,$$.
+## Conteúdo implementado
 
-Pretende-se:
+O ficheiro [`notebook.py`](./notebook.py) está organizado pelas quatro
+partes do enunciado:
 
-1. Identificar o CFA que representa o programa: os locais, as guardas, o transformador de predicados “weakest pre-condition” de cada local e os locais `error` e `stop`.
-2. Escrever os dois sistemas de CHCs , o orientado às pré-condições e o orientado às pós-condições. Tentar resolvê-los com o Spacer em `BitVec`, para $$\,w\,$$ pequeno, e em `Int`; documentar os limites encontrados.
-3. Determinar o maior $$\,\mathsf{B}\,$$, em função de $$\,w\,$$, para o qual o local `error` é inacessível. Provar que o programa é seguro para esse $$\,\mathsf{B}\,$$ e inseguro para $$\,\mathsf{B}+1$$.
-4. Provar que o programa termina sempre, usando uma função de “ranking” codificada em CHCs ou a metodologia dos “look-aheads”.
+1. **CFA e wp**
+   - Locais `INIT`, `LOOP`, `STOP` e `ERROR`, com guardas e atribuições.
+   - `wp(local, k)` calcula, para um limite de `k` arestas, os estados que
+     conseguem chegar a `ERROR`. O Z3 procura entradas contraexemplo.
 
-## Conteúdo do notebook
+2. **CHCs com Spacer**
+   - Gera as cláusulas de inicialização, indução e segurança.
+   - Testa o sistema normal (pós-condições) e o sistema inverso
+     (pré-condições), ambos com `Int` e com `BitVec`.
+   - Os testes usam `w = 4, 6, 8` e timeout de 5 segundos por resolução.
+     `unknown` significa que o solver não decidiu dentro dos limites;
+     os tempos e resultados podem variar com as versões do Z3 e a máquina.
 
-O ficheiro [`notebook.py`](./notebook.py) está organizado nesta sequência:
+   **Porque usar os dois tipos?** `BitVec(w)` representa palavras de
+   largura fixa e as operações fazem wraparound. O modelo alarga a soma
+   para detetar overflow antes do wraparound e encaminha essa transição
+   para `ERROR`. `Int` usa aritmética matemática e representa o mesmo
+   limite através da guarda explícita `s + t + 2 > M` e da restrição
+   `0 <= n < B`. Assim, `BitVec` aproxima-se diretamente da representação
+   do programa e `Int` permite comparar o comportamento do Spacer com
+   aritmética inteira.
 
-1. **Problema e objetivo** — programa e semântica da atualização.
-2. **CFA** — locais `INIT`, `LOOP`, `STOP` e `ERROR` e as suas transições.
-3. **Modelo SFOTS** — estados, inicialização, overflow e propriedades.
-4. **Verificações** — BMC para procurar erros e k-indução para verificar
-   o invariante e a propriedade de segurança.
-5. **Invariante e limite** — derivação de
-   `r = k`, `t = 2k + 1` e `s = (k + 1)^2`, seguida da fórmula
-   `B_max = floor(sqrt(2^w - 1))^2`.
-6. **Demonstrações executáveis** — traços para a fronteira segura e
-   insegura, argumentos matemáticos de maximalidade e enumeração
-   independente para larguras pequenas.
+3. **Maior limite seguro**
+   - Deriva e testa
+     `B_max = floor(sqrt(2^w - 1))^2`.
+   - Verifica as três condições do invariante
+     `s = (r + 1)^2`, `t = 2r + 1`, `r >= 0`.
+   - Apresenta a testemunha `n = B_max` para mostrar que `B_max + 1` é
+     inseguro. Inclui exemplos e provas para larguras pequenas e maiores.
+
+4. **Terminação**
+   - Usa o ranking `f(s) = M - s`, não negativo e estritamente decrescente
+     em cada volta do ciclo.
+   - Codifica as condições do ranking como cláusulas adicionais e testa-as
+     com Spacer para `w = 4, 6, 8`, em `Int` e `BitVec`.
+   - Não implementa a alternativa de look-aheads, pois a prova apresentada
+     usa a função de ranking.
+
+O BMC/wp é limitado a um número de passos; a conclusão de segurança usa
+um limite que cobre todas as execuções. Os experimentos do Spacer são
+execuções limitadas por timeout, não uma garantia de que todas as versões
+do solver terão os mesmos tempos ou resultados `unknown`.
 
 ## Executar
 
-Instale Marimo, PySMT e o binding de Z3 no ambiente Python escolhido:
+No ambiente Python escolhido, instale as dependências:
 
 ```bash
-python -m pip install marimo pysmt z3-solver
+python -m pip install marimo z3-solver
 ```
 
-Se PySMT não detetar o backend Z3 nesse ambiente, execute
-`pysmt-install --z3`. Para abrir o notebook a partir da raiz do
-repositório:
+A partir da raiz do repositório, abra o notebook com:
 
 ```bash
 marimo edit TP3.2/notebook.py
 ```
 
-O notebook não precisa do executável Graphviz: as verificações e os
-traços são apresentados como resultados e tabelas.
-
-## Âmbito atual
-
-O notebook implementa o modelo BitVec, BMC, k-indução, a fórmula do maior
-`B` seguro e as demonstrações da fronteira. Ainda não implementa os dois
-sistemas de CHCs (orientado a pré-condições e a pós-condições), a
-comparação com `Int` no Spacer, nem uma prova de terminação por função de
-ranking ou look-aheads. O BMC é limitado pelo número de passos escolhido;
-por si só, não prova segurança para todos os comprimentos de execução.
+O notebook não usa PySMT nem requer o executável Graphviz.
