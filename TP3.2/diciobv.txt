@@ -1,0 +1,31 @@
+
+1. Declaração e Constantes
+
+
+Função / Tipo	Significado	Exemplo no seu código
+BVType(W)	Define o tipo de dados de um bit-vector com largura fixa de W bits.	Symbol(f"n_{i}", BVType(W)) cria a variável n com W bits.
+BV(valor, W)	Cria uma constante numérica do tipo bit-vector com W bits de largura.	BV(0, W) (zero com W bits) ou BV(M, W + 2) (valor M com W + 2 bits).
+
+
+2. Manipulação de Largura
+
+
+Função	Significado	Exemplo no seu código
+BVZExt(x, n)	Bit-Vector Zero-Extend. Adiciona n zeros à esquerda do vetor x, aumentando a sua largura de W para W + n bits sem alterar o valor sem sinal.	BVZExt(st["s"], 2) estende s (que tem W bits) para W + 2 bits para evitar overflow na soma.
+
+
+3. Aritmética
+
+
+Função	Significado	Exemplo no seu código
+BVAdd(a, b)	Bit-Vector Addition. Soma dois bit-vectors a e b (que devem ter exatamente a mesma largura de bits). Se ultrapassar a capacidade de bits, dá a volta (wrap-around).	BVAdd(a["t"], BV(2, W)) calcula t + 2 em W bits.
+
+
+4. Comparações (Todas Sem Sinal / Unsigned)
+
+
+Função	Significado	Exemplo no seu código
+Equals(a, b)	Verifica se os dois bit-vectors são exatamente iguais (a == b).	Equals(st["pc"], BV(INIT, 2)) verifica se pc == INIT.
+BVULT(a, b)	Bit-Vector Unsigned Less Than. Verifica se a < b tratando ambos como inteiros positivos (sem sinal).	BVULT(st["n"], BV(B, W)) verifica se n < B.
+BVULE(a, b)	Bit-Vector Unsigned Less Than or Equal. Verifica se a <= b sem sinal.	BVULE(a["s"], a["n"]) verifica se s <= n (condição de guarda do ciclo).
+BVUGT(a, b)	Bit-Vector Unsigned Greater Than. Verifica se a > b sem sinal.	BVUGT(soma, BV(M, W + 2)) verifica se soma > M (deteta overflow).
