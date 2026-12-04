@@ -23,6 +23,7 @@ def _():
         r, t = r + 1, t + 2
         s = s + t
     OUTPUT r
+    assert r^2 <= n < (r+1)^2
     ```
 
     **Notação.** `w` = nº de bits, `M = 2^w - 1` = maior inteiro sem sinal.
@@ -45,13 +46,15 @@ def _():
     | `LOOP → STOP` | `s > n` | — |
     | `LOOP → ERROR` | `s <= n ∧ ovf` | — |
 
-    **wp** (forma "existencial": `error ≡ True`, `stop ≡ False`; o programa é
-    inseguro se `W(init)` for satisfazível). O wp de uma atribuição é uma substituição:
+    Para a **alcançabilidade de overflow**, usamos a pré-condição existencial
+    `W(error) = True` e `W(stop) = False`. O programa pode chegar a `error`
+    se `W(init)` for satisfazível. Denotamos esta análise de alcançabilidade
+    por `W`, para a distinguir do wp da asserção:
 
-    | local | transformador de predicados |
+    | local | pré-condição para chegar a `ERROR` |
     |---|---|
-    | `error` | `True` |
-    | `stop` | `False` |
+    | `error` (overflow alcançado) | `True` |
+    | `stop` (sem overflow) | `False` |
     | `loop` | `W(loop) = (s<=n ∧ ovf) ∨ (s<=n ∧ ¬ovf ∧ W(loop)[r+1, t+2, s+t+2/r,t,s])` |
     | `init` | `0<=n<B ∧ W(loop)[0,1,1/r,s,t]` |
 
@@ -66,6 +69,21 @@ def _():
     atualizado puder chegar ao erro. `wp("init", k)` aplica ainda a guarda
     `0 <= n < B` e a inicialização `r,s,t = 0,1,1`. O solver procura um `n`
     que satisfaça essa fórmula: se encontrar, temos um contraexemplo.
+
+    **wp da asserção final.** Para a pós-condição
+    `A ≡ r² <= n < (r+1)²`, o transformador é:
+
+    ```text
+    wp(error) = False
+    wp(stop)  = A
+    wp(loop)  = (s <= n ∧ ¬ovf ∧ wp(loop)[r+1,t+2,s+t+2/r,t,s])
+                ∨ (s > n ∧ A)
+    wp(init)  = 0 <= n < B ∧ wp(loop)[0,1,1/r,s,t]
+    ```
+
+    O ramo de overflow conduz a `ERROR`, onde a pós-condição é falsa.
+    `W_k` é a análise limitada de alcançabilidade de `ERROR`; o wp acima
+    verifica separadamente a asserção em `STOP`.
 
     **Como se prova com o solver.** `B` é seguro sse `W_k(init)` é insatisfazível
     para um `k` que cubra todas as execuções. Cada volta sem overflow exige `(r+2)² <= M`,
@@ -109,12 +127,15 @@ class CFA:
         return z3.Or(partes)
 
     def contra_exemplo(self, k):
-        """Devolve um n < B que chega a error em <= k arestas, ou None."""
+        """Devolve n que chega a error, None se impossível, e falha em unknown."""
         sol = z3.Solver()
         sol.add(self.wp("init", k))
-        if sol.check() == z3.sat:
+        resultado = sol.check()
+        if resultado == z3.sat:
             return sol.model()[self.n].as_long()
-        return None
+        if resultado == z3.unsat:
+            return None
+        raise RuntimeError(f"Z3 não decidiu a alcançabilidade: {sol.reason_unknown()}")
 
     def k_cobre_tudo(self):
         """Majorante do nº de arestas de qualquer execução (ver texto)."""
@@ -180,7 +201,7 @@ def _():
     mo.md(r"""
     ## 2. Sistemas de CHCs (Spacer)
 
-    O sistema é seguro sse existe `Inv` com:
+    O sistema de pós-condições é seguro sse existe `Inv` com:
 
     1. `Init ⇒ Inv`
     2. `Inv ∧ Tr ⇒ Inv'`
@@ -189,7 +210,13 @@ def _():
     O Spacer procura o `Inv`: `sat` = seguro, `unsat` = inseguro, `unknown` = não decidiu.
 
     - **Pós-condições:** o sistema normal (`Init` = entrada, `Bad` = `error`), `Inv` = estados alcançáveis.
-    - **Pré-condições:** o sistema **inverso** (`Init := Bad`, `Bad := Init`, `Tr` ao contrário), `Inv` = estados que chegam a `error`.
+    - **Pré-condições:** usamos o sistema inverso (`Init := Bad`, `Bad := Init`, `Tr` ao contrário), `Inv` = estados que chegam a `error`.
+
+    O sistema inverso é uma formulação por relação de estados com o `pc`;
+    é equivalente à análise para trás, mas não é a apresentação explícita
+    com um predicado `W_local` por cada local do CFA. O `wp` local está
+    definido na secção 1; os resultados abaixo comparam os dois sistemas
+    de CHCs usados neste notebook.
 
     **Por que testar `Int` e `BitVec`?** `BitVec(w)` representa diretamente
     palavras de `w` bits: as operações aritméticas fazem wraparound. Para
@@ -318,10 +345,12 @@ def _(inverso, mk_ts, spacer, vc_gen):
 
         `B` é o `B_max` e `B_max + 1` da parte 3.
 
-        **Limites observados** (podem variar com a máquina/versão do Z3):
-        com `Int` o Spacer decide sempre; com `BitVec` o tempo cresce depressa com `w`
-        e em `w = 8` o sistema de pós-condições já dá `unknown` em 5 s
-        (o das pré-condições ainda resolve). Os dois sistemas concordam sempre que decidem.
+        **Limites observados:** resultados e tempos dependem da versão do Z3,
+        da máquina, da codificação e do timeout. `unknown` é um limite
+        experimental, não uma conclusão de segurança ou insegurança. A tabela
+        regista o resultado efetivamente obtido; não se presume que `Int` ou
+        `BitVec` decida sempre nem que as duas formulações tenham o mesmo
+        desempenho.
         """),
         mo.ui.table(_linhas, selection=None),
     ])
@@ -343,15 +372,26 @@ def _():
     - há `error` sse existe `r` com `(r+1)² <= n` e `(r+2)² > M`, isto é, sse `n >= q²`;
     - portanto **`B_max = q² = ⌊√(2^w − 1)⌋²`**.
 
-    **Verificação.** (a) Procuramos o menor `n` com `error` executando o programa;
-    (b) provamos com o solver que `B_max` é seguro (invariante `I`);
-    (c) `B_max + 1` é inseguro porque `n = B_max < B_max + 1` dá `error` (testemunha).
+    Como `w` é par, escrevendo `a = 2^(w/2)`, temos `M = a²−1` e
+    `q = a−1`. A fórmula pedida em função de `w` fica
+    **`B_max = (2^(w/2) − 1)²`**. A prova simbólica abaixo usa um `a`
+    inteiro arbitrário com `a >= 2`, não apenas larguras concretas.
 
-    O invariante é `I ≡ s = (r+1)² ∧ t = 2r+1 ∧ r >= 0`. Provas (para todo o `n < B`):
+    **Verificação.** Provamos segurança para `B_max` com um invariante,
+    verificamos a asserção em `STOP` e usamos `n = B_max` como testemunha
+    de overflow para o limite `B_max + 1`. Para qualquer `a >= 2`, depois de
+    `a−2` iterações seguras, `r = a−2`, `s = (a−1)²` e `t = 2a−3`.
+    Com `n = B_max = (a−1)²`, a guarda ainda é verdadeira, mas
+    `s+t+2 = a² > M = a²−1`. As iterações anteriores são seguras porque
+    os valores de `s` seguintes não excedem `(a−1)² <= M`.
+
+    O invariante é `I ≡ s = (r+1)² ∧ t = 2r+1 ∧ r >= 0 ∧ r² <= n`.
+    As obrigações são:
 
     1. `init ⇒ I`
     2. `I ∧ guarda ∧ ¬ovf ⇒ I'` (porque `(r+2)² = (r+1)² + (2r+1) + 2`)
-    3. `I ∧ s <= n ⇒ ¬ovf` (dá a ausência de `error`)
+    3. `I ∧ s <= n ⇒ ¬ovf` (para `B = B_max`)
+    4. `I ∧ s > n ⇒ r² <= n < (r+1)²` (asserção em `STOP`)
     """)
 
 
@@ -368,24 +408,24 @@ def _():
         return False
 
 
-    def menor_n_com_erro(w):
-        n = 0
-        while not da_erro(w, n):
-            n += 1
-        return n
-
-
     def valido(f):
         sol = z3.Solver()
         sol.add(z3.Not(f))
-        return sol.check() == z3.unsat
+        resultado = sol.check()
+        if resultado == z3.unsat:
+            return True
+        if resultado == z3.sat:
+            return False
+        raise RuntimeError(f"Z3 não decidiu a obrigação: {sol.reason_unknown()}")
 
 
     def prova_seguro(w, B):
-        """As 3 provas do invariante, para todo o n com 0 <= n < B."""
+        """Prova init, preservação, ausência de overflow e assert em STOP."""
         M = 2**w - 1
         n, r, s, t = z3.Ints("n r s t")
-        I = lambda r, s, t: z3.And(s == (r + 1) * (r + 1), t == 2 * r + 1, r >= 0)
+        I = lambda r, s, t: z3.And(
+            s == (r + 1) * (r + 1), t == 2 * r + 1, r >= 0, r * r <= n
+        )
         dom = z3.And(n >= 0, n < B)
         guarda, ovf = s <= n, s + t + 2 > M
         um, zero = z3.IntVal(1), z3.IntVal(0)
@@ -394,41 +434,83 @@ def _():
             valido(z3.Implies(z3.And(dom, I(r, s, t), guarda, z3.Not(ovf)),
                               I(r + 1, s + t + 2, t + 2))),
             valido(z3.Implies(z3.And(dom, I(r, s, t), guarda), z3.Not(ovf))),
+            valido(z3.Implies(z3.And(dom, I(r, s, t), s > n),
+                               z3.And(r * r <= n, n < (r + 1) * (r + 1)))),
         )
 
-    return da_erro, menor_n_com_erro, prova_seguro
+    def prova_formula_w_par():
+        """Prova as obrigações para todo a=2**(w/2), com a inteiro >= 2."""
+        a, n, r, s, t = z3.Ints("a n r s t")
+        M, B = a * a - 1, (a - 1) * (a - 1)
+        dom = z3.And(a >= 2, n >= 0, n < B)
+        I = z3.And(s == (r + 1) * (r + 1), t == 2 * r + 1,
+                   r >= 0, r * r <= n)
+        I_init = z3.And(1 == (0 + 1) * (0 + 1), 1 == 2 * 0 + 1,
+                        0 >= 0, 0 * 0 <= n)
+        I_next = z3.And(
+            s + t + 2 == (r + 2) * (r + 2),
+            t + 2 == 2 * (r + 1) + 1,
+            r + 1 >= 0,
+            (r + 1) * (r + 1) <= n,
+        )
+        witness = z3.And(
+            (a - 1) * (a - 1) <= (a - 1) * (a - 1),
+            (a - 1) * (a - 1) + (2 * a - 3) + 2 > M,
+        )
+        return (
+            valido(z3.Implies(dom, I_init)),
+            valido(z3.Implies(
+                z3.And(dom, I, s <= n, s + t + 2 <= M), I_next
+            )),
+            valido(z3.Implies(z3.And(dom, I, s <= n), s + t + 2 <= M)),
+            valido(z3.Implies(
+                z3.And(dom, I, s > n),
+                z3.And(r * r <= n, n < (r + 1) * (r + 1))
+            )),
+            valido(z3.Implies(a >= 2, witness)),
+        )
+
+    return da_erro, prova_formula_w_par, prova_seguro
 
 
 @app.cell
-def _(da_erro, menor_n_com_erro, prova_seguro):
+def _(da_erro, prova_formula_w_par, prova_seguro):
     _ok = lambda b: "✓" if b else "✗"
+    _formula = prova_formula_w_par()
     _linhas = []
-    for _w in (4, 6, 8, 12):
-        _q = math.isqrt(2**_w - 1)
-        _B = menor_n_com_erro(_w)
+    for _w in (2, 4, 6, 8, 12):
+        _B = (2 ** (_w // 2) - 1) ** 2
         _p = prova_seguro(_w, _B)
+        _todos_seguro = all(not da_erro(_w, _n) for _n in range(_B))
         _linhas.append({
             "w": _w,
-            "B_max (menor n com error)": _B,
-            "⌊√(2^w−1)⌋²": _q * _q,
-            "coincidem?": _ok(_B == _q * _q),
+            "B_max = (2^(w/2)−1)²": _B,
+            "todos n < B sem overflow": _ok(_todos_seguro),
             "1. init ⇒ I": _ok(_p[0]),
             "2. I preservado": _ok(_p[1]),
             "3. I ⇒ sem overflow": _ok(_p[2]),
-            "B_max + 1 inseguro (n = B_max dá error)": _ok(da_erro(_w, _B)),
+            "4. assert em STOP": _ok(_p[3]),
+            "B_max + 1 inseguro (n=B_max)": _ok(da_erro(_w, _B)),
         })
 
-    # w grande: só as provas com o solver (a procura por execução demoraria)
+    # Para larguras maiores, evitamos enumerar todas as entradas.
     _grandes = []
     for _w in (16, 32):
-        _B = math.isqrt(2**_w - 1) ** 2
+        _B = (2 ** (_w // 2) - 1) ** 2
         _p = prova_seguro(_w, _B)
         _grandes.append({"w": _w, "B = ⌊√(2^w−1)⌋²": _B,
-                         "provas 1, 2, 3": " ".join(_ok(x) for x in _p),
+                         "provas 1, 2, 3, assert": " ".join(_ok(x) for x in _p),
                          "B + 1 inseguro (n = B dá error)": _ok(da_erro(_w, _B))})
 
     mo.vstack([
-        mo.md("### Resultado da parte 3"),
+        mo.md("### Resultado da parte 3\n\n"
+              "**Provas simbólicas para todo `w` par** "
+              "(com `a = 2^(w/2)`; por ordem: inicialização, preservação, "
+              "ausência de overflow, assert em STOP e testemunha de "
+              "`B_max+1`): " + " ".join(_ok(x) for x in _formula)
+              + "\n\nA tabela testa instâncias concretas; nos `w` pequenos, "
+              "também enumera todas as entradas `n < B`. Estes testes são "
+              "confirmações executáveis, não substituem a prova simbólica."),
         mo.ui.table(_linhas, selection=None),
         mo.md("Para `w` maior, a fórmula `B = q²` e as mesmas provas:"),
         mo.ui.table(_grandes, selection=None),
@@ -442,8 +524,9 @@ def _():
 
     **Ranking:** `f(s) = M − s`.
 
-    - `f >= 0`: dentro do ciclo `s <= M` (garantido pelo invariante);
-    - `f` decresce: em cada volta `s' = s + t + 2 > s`, logo `f(s') < f(s)`.
+    - `f >= 0`: em cada estado alcançável de `LOOP`, `s <= M`;
+    - `f` decresce: `t = 2r+1 >= 1`, logo em cada volta segura
+      `s' = s + t + 2 > s` e `f(s') < f(s)`.
 
     Um valor natural que decresce estritamente a cada volta não pode decrescer
     para sempre: o ciclo dá um nº finito de voltas e o programa acaba em `stop` ou `error`.
@@ -454,10 +537,18 @@ def _():
     - `Inv ∧ Tr ∧ volta ⇒ f(s) >= 0`
     - `Inv ∧ Tr ∧ volta ⇒ f(s') < f(s)`
 
-    Se o Spacer devolver `sat`, existe um `Inv` que as satisfaz a todas. A prova não depende de `B`.
+    Se o Spacer devolver `safe`, existe um `Inv` que satisfaz as obrigações
+    codificadas. `unsafe` ou `unknown` **não provam não-terminação**: indicam,
+    respetivamente, que esta codificação não encontrou um ranking válido ou
+    que o solver não decidiu.
 
-    O look-ahead seria:
-    O look-ahead é mais trabalhoso aqui. A ideia é desenrolar o ciclo k vezes e provar que ao
+    O argumento do ranking não depende do limite seguro `B`: para `Int`, cada
+    entrada finita acaba em `STOP` ou chega ao estado terminal `ERROR`; para
+    `BitVec`, o valor do limite tem de ser representável na largura escolhida.
+    A tabela testa `B_max` e `B_max+1`, incluindo a terminação de uma execução
+    que termina em `ERROR`.
+
+    O look-ahead é mais trabalhoso aqui. A ideia é desenrolar o ciclo `k` vezes e provar que ao
     fim de k passos já se está em stop ou error. Isso exige escolher um k que depende de w (aqui q + 2),
     e a fórmula cresce com w. A prova também fica mais difícil de explicar no relatório.
     A classe CFA já tem a maior parte da maquinaria, mas seria código extra para chegar ao mesmo resultado.
@@ -479,18 +570,31 @@ def _(mk_ts, spacer, vc_gen):
     for _w in (4, 6, 8):
         _q = math.isqrt(2**_w - 1)
         for _tipo in ("int", "bv"):
-            _r = spacer(vc_termina(mk_ts(_w, _q * _q, _tipo)))
-            _linhas.append({
-                "w": _w, "tipo": _tipo, "Spacer": _r,
-                "termina?": {"safe": "sim", "unsafe": "não",
-                             "unknown": "unknown"}[_r],
-            })
+            for _B in (_q * _q, _q * _q + 1):
+                _r = spacer(vc_termina(mk_ts(_w, _B, _tipo)))
+                _linhas.append({
+                    "w": _w, "B": _B, "tipo": _tipo, "Spacer": _r,
+                    "ranking provado?": {
+                        "safe": "sim", "unsafe": "não provado",
+                        "unknown": "não decidido",
+                    }[_r],
+                })
 
     mo.vstack([
-        mo.md("### Resultado da terminação (`B = B_max`)"),
+        mo.md("### Resultado da terminação (`B = B_max` e `B_max + 1`)"),
         mo.ui.table(_linhas, selection=None),
     ])
 
+
+@app.cell(hide_code=True)
+def _():
+    mo.md("""
+    ## Utilização de LLM
+
+    - **Claude** — utilizado como apoio para compreender o enunciado, os CHCs
+      e o funcionamento do Spacer.
+      [Conversa partilhada](https://claude.ai/share/fc243a5b-d02a-4e10-86f4-7e9ca4f854e9)
+    """)
 
 if __name__ == "__main__":
     app.run()
