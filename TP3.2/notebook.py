@@ -594,6 +594,9 @@ def _():
     - **Claude** — utilizado como apoio para compreender o enunciado, os CHCs
       e o funcionamento do Spacer.
       [Conversa partilhada](https://claude.ai/share/fc243a5b-d02a-4e10-86f4-7e9ca4f854e9)
+
+    - **Claude** - pedi para me ajudar a perceber o que falta onde existe erros etc 
+        [Conversa](https://claude.ai/share/277b8e35-e174-49b4-bb57-36eb102be043)
     """)
 
 if __name__ == "__main__":
