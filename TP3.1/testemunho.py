@@ -446,7 +446,7 @@ def _(Anel, PDR_NS, corre_pdr, mo, npdr_ui, pdr_ui, tamanho, verifica_invariante
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ### 3b. Interpolantes e invariantes (Capítulo 4, 1ª parte)
+    ### 3b. Interpolantes e invariantes 
 
     $$\mathsf{R}_n\equiv\mathsf{I}\land\mathsf{T}^n,\qquad
     \mathsf{U}_m\equiv\mathsf{E}\land(\mathsf{T}^{-1})^m,\qquad
@@ -837,6 +837,20 @@ def _(mo):
     conjunto de estados que crescem exponencialmente com $N$.
     """)
     return
+
+@app.cell(hide_code=True)
+def _():
+    mo.md(r"""
+    ## 10. Utilização de LLMs
+
+    Declaração das ferramentas de IA usadas na realização deste trabalho, com as respetivas conversas:
+   
+    | Claude | melhor interpretação do enunciado | 
+    | Claude | estrutura de pastas e ficheiros do projeto| [conversa] https://claude.ai/share/4764a5d4-1222-46e3-92c0-1a1375a51a7e
+
+    """)
+    return
+
 
 
 if __name__ == "__main__":
