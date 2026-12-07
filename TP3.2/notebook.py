@@ -12,6 +12,7 @@ with app.setup:
 
 @app.cell(hide_code=True)
 def _():
+    """Apresenta o programa de entrada e fixa a notação usada no notebook."""
     mo.md(r"""
     # Exercício 2 — Raiz quadrada inteira
 
@@ -34,6 +35,7 @@ def _():
 
 @app.cell(hide_code=True)
 def _():
+    """Documenta o CFA, a análise de alcançabilidade e o wp da asserção."""
     mo.md(r"""
     ## 1. O CFA e o wp
 
@@ -85,19 +87,44 @@ def _():
     `W_k` é a análise limitada de alcançabilidade de `ERROR`; o wp acima
     verifica separadamente a asserção em `STOP`.
 
-    **Como se prova com o solver.** `B` é seguro sse `W_k(init)` é insatisfazível
-    para um `k` que cubra todas as execuções. Cada volta sem overflow exige `(r+2)² <= M`,
-    logo há no máximo `q - 1` voltas (`q = ⌊√M⌋`) e qualquer execução tem no máximo
-    `q + 1` arestas (`init→loop`, as voltas, e a aresta final). Usamos `k = q + 2`.
-    Se `W_k(init)` for satisfazível, o modelo dá o `n` do contra-exemplo.
+    **O que é a cota `k` e para que serve?** `W_k` só olha caminhos com no
+    máximo `k` arestas. Sem limite, a recursão do `wp` teria de desenrolar o
+    ciclo indefinidamente. Uma cota que cobre todos os caminhos até `STOP` ou
+    `ERROR` transforma essa aproximação limitada numa verificação completa
+    para este programa.
+
+    Seja `q = ⌊√M⌋`. Uma volta segura deixa `s' = (r+2)² <= M`, pelo que há,
+    no máximo, `q−1` atualizações seguras do ciclo. O caminho mais longo até
+    uma saída tem então no máximo `q+1` arestas: uma `INIT→LOOP`, até `q−1`
+    arestas `LOOP→LOOP` e uma aresta final para `STOP` ou `ERROR`.
+    O método usa a cota ligeiramente mais folgada `k = q+2`; o passo extra
+    não altera a resposta, apenas garante que a busca inclui o caminho máximo.
+    Se `W_k(init)` for satisfazível, o modelo dá a entrada `n` que alcança
+    `ERROR`; se for insatisfazível, não existe caminho de erro para qualquer
+    entrada considerada.
     """)
 
 
 @app.class_definition
 class CFA:
-    """CFA do programa: locais, arestas (guarda + atribuições) e wp."""
+    """Representa o CFA e calcula caminhos limitados até ao local de erro.
+
+    Um CFA (control-flow automaton) é aqui descrito por locais e arestas.
+    Cada aresta guarda a condição de passagem, as atribuições simultâneas e
+    o local de destino. Os métodos permitem desenrolar essas arestas e pedir
+    ao Z3 se existe uma entrada que chega a `error`.
+    """
 
     def __init__(self, w, B):
+        """Constrói os locais e arestas para palavras de w bits e limite B.
+
+        Args:
+            w: largura das palavras; M é calculado como 2**w - 1.
+            B: limite exclusivo da entrada, isto é, 0 <= n < B.
+
+        O objeto guarda `locais`, `arestas`, a variável simbólica `n` e
+        os valores `w`, `B` e `M` para os métodos seguintes.
+        """
         self.w, self.B, self.M = w, B, 2**w - 1
         n, r, s, t = z3.Ints("n r s t")
         self.n = n
@@ -112,7 +139,25 @@ class CFA:
         ]
 
     def wp(self, local, k):
-        """W_k(local): chega a error em <= k arestas. error = True, stop = False."""
+        """Calcula W_k(local), os estados que chegam a error em até k arestas.
+
+        É uma pré-condição existencial de alcançabilidade com profundidade
+        limitada; não é, por si só, a prova total da asserção.
+
+        A recursão percorre as arestas cuja origem é `local`. Para cada uma,
+        combina a guarda com a pré-condição do destino; se a aresta atribui
+        valores, substitui as variáveis pelas expressões novas. `error` é a
+        base verdadeira e `stop` ou profundidade zero são falsas.
+
+        Args:
+            local: local do Control Flow Automation a partir do qual se procura o caminho.
+            k: número máximo de arestas a considerar; cada chamada recursiva
+               que atravessa uma aresta reduz `k` em um.
+
+        Returns:
+            Uma expressão booleana Z3. Satisfazê-la significa que existe um
+            caminho, limitado por `k`, desse local até `error`.
+        """
         if local == "error":
             return z3.BoolVal(True)
         if local == "stop" or k == 0:
@@ -122,12 +167,26 @@ class CFA:
             if origem == local:
                 seguinte = self.wp(destino, k - 1)
                 if atrib:
-                    seguinte = z3.substitute(seguinte, *atrib.items())  # wp = substituição
+                    # explica
+                    seguinte = z3.substitute(seguinte, *atrib.items()) 
                 partes.append(z3.And(guarda, seguinte))
         return z3.Or(partes)
 
     def contra_exemplo(self, k):
-        """Devolve n que chega a error, None se impossível, e falha em unknown."""
+        """Procura uma entrada que chega a error em até k arestas.
+
+        Acrescenta W_k(init) ao solver. Em `sat`, devolve o valor de `n` do
+        modelo; em `unsat`, devolve None. Em `unknown`, lança RuntimeError
+        para não confundir falta de decisão com prova de segurança.
+
+        Args:
+            k: profundidade máxima do caminho, em número de arestas.
+
+        Returns:
+            Um inteiro `n` que satisfaz `0 <= n < B` e alcança `error`, ou
+            None se o solver provar que não existe tal entrada nessa
+            profundidade.
+        """
         sol = z3.Solver()
         sol.add(self.wp("init", k))
         resultado = sol.check()
@@ -138,15 +197,49 @@ class CFA:
         raise RuntimeError(f"Z3 não decidiu a alcançabilidade: {sol.reason_unknown()}")
 
     def k_cobre_tudo(self):
-        """Majorante do nº de arestas de qualquer execução (ver texto)."""
+        """Devolve uma cota segura para o número de arestas de uma execução.
+
+        A cota usa q = floor(sqrt(M)); reserva passos para a inicialização,
+        o ciclo e a transição terminal, cobrindo assim a execução completa
+        na aproximação limitada de wp. É um limite superior para a busca,
+        não é o valor de `B` nem uma contagem exata de iterações.
+
+        Returns:
+            `floor(sqrt(M)) + 2`, limite em arestas passado a `wp`.
+
+        Para que serve:
+            O `wp` desenrola o ciclo apenas até `k`. Usar um `k` que cobre
+            todos os caminhos completos garante que nenhum caminho até
+            `STOP` ou `ERROR` fica por analisar. O valor tem uma margem de
+            uma aresta: a prova mostra no máximo `q+1` arestas, e o código
+            escolhe `q+2` por simplicidade.
+        """
         return math.isqrt(self.M) + 2
 
     def seguro(self):
-        """Prova: nenhum n < B chega a error."""
+        """Verifica se nenhuma entrada admitida por B alcança error.
+
+        Usa `contra_exemplo` com a cota completa de `k_cobre_tudo`. True
+        significa que a fórmula de alcançabilidade é insatisfazível; se o
+        solver não decidir, a exceção de `contra_exemplo` é propagada.
+
+        Returns:
+            True quando o solver prova que nenhuma entrada do domínio
+            `0 <= n < B` alcança `error`; False se encontrar contraexemplo.
+        """
         return self.contra_exemplo(self.k_cobre_tudo()) is None
 
     def menor_k_inseguro(self):
-        """Menor k para o qual W_k(init) é satisfazível (dá o n e o nº de arestas)."""
+        """Encontra a primeira profundidade com um caminho até error.
+
+        Tenta sucessivamente k=1 até à cota completa. Se encontrar um modelo,
+        devolve `(k, n)`, isto é, o número mínimo de arestas e uma entrada
+        testemunha; se não houver caminho, devolve None.
+
+        Returns:
+            Tuplo `(k, n)` do primeiro contraexemplo encontrado, ou None se
+            todos os limites até à cota forem insatisfazíveis.
+        """
         for k in range(1, self.k_cobre_tudo() + 1):
             n = self.contra_exemplo(k)
             if n is not None:
@@ -156,6 +249,7 @@ class CFA:
 
 @app.cell
 def _():
+    """Executa exemplos do CFA e apresenta testemunhas e limites de passos."""
     _linhas = []
     for _w in (4, 6, 8, 12):
         _q = math.isqrt(2**_w - 1)
@@ -165,7 +259,7 @@ def _():
             _linhas.append({
                 "w": _w, "B": _B, "qual": _rotulo,
                 "k usado": _c.k_cobre_tudo(),
-                "W_k(init) insatisfazível? (seguro)": "✓ seguro" if _c.seguro() else "✗ inseguro",
+                "W_k(init) insatisfazível? (seguro)": "seguro" if _c.seguro() else "inseguro",
                 "n do contra-exemplo": _ins[1] if _ins else "-",
                 "arestas até error": _ins[0] if _ins else "-",
             })
@@ -174,7 +268,13 @@ def _():
         mo.md("""
         ### Prova da parte 1 com o `CFA`
 
-        `✓ seguro` = `W_k(init)` insatisfazível com `k = q + 2`, que cobre todas as execuções.
+        **Como interpretar a cota:** `k` conta arestas do CFA, não o valor de
+        `n` nem o número de voltas. `q+2` limita o desenrolamento do ciclo;
+        há no máximo `q+1` arestas num caminho completo. Assim, a tabela
+        consegue encontrar qualquer caminho até `error`, sem depender de
+        escolher um número de voltas à mão.
+
+        `seguro` = `W_k(init)` insatisfazível com `k = q + 2`.
         Para `B_max + 1` o solver devolve `n = B_max` com um contra-exemplo.
         """),
         mo.ui.table(_linhas, selection=None),
@@ -183,6 +283,7 @@ def _():
 
 @app.cell
 def _():
+    """Mostra as primeiras aproximações simbólicas W_1 e W_2 de loop."""
     _c = CFA(4, 9)   # w = 4: M = 15
     _txt = "\n\n".join(
         f"W_{k}(loop) = " + str(z3.simplify(_c.wp("loop", k))).replace("\n", " ")
@@ -198,6 +299,30 @@ def _():
 
 @app.cell(hide_code=True)
 def _():
+    """Resume para o leitor o papel dos métodos usados na análise do CFA."""
+    mo.md(r"""
+    ### Para que serve cada método do `CFA`?
+
+    | método | o que faz | para que é usado |
+    |---|---|---|
+    | `CFA(w, B)` | Constrói os locais, as arestas, as guardas e as atribuições do programa. | Dá ao restante código a descrição do fluxo de controlo. |
+    | `wp(local, k)` | Desenrola caminhos a partir de `local` até `error`, limitados a `k` arestas. | Cria a fórmula que o Z3 verifica para procurar um caminho de erro. |
+    | `contra_exemplo(k)` | Pergunta ao Z3 se `W_k(init)` tem solução e lê `n` do modelo. | Devolve uma entrada que causa overflow, ou `None` se não existir caminho nesse limite. |
+    | `k_cobre_tudo()` | Calcula `q+2`, onde `q=floor(sqrt(M))`. | Escolhe um limite de desenrolamento que cobre qualquer execução; `k` conta arestas, não o valor de `n`. |
+    | `seguro()` | Verifica `W_k(init)` usando a cota completa. | Decide se alguma entrada `0 <= n < B` chega a `error`. |
+    | `menor_k_inseguro()` | Aumenta `k` desde 1 até encontrar uma solução. | Mostra a menor profundidade e uma entrada que chegam a `error`. |
+
+    A cota é necessária porque o ciclo poderia, em princípio, ser desenrolado
+    para sempre. Neste programa, `s` aumenta pelo menos 3 em cada volta segura
+    e não pode ultrapassar `M`; por isso existe um máximo finito de voltas.
+    Usamos `q+2` como limite superior simples, com uma aresta de margem sobre
+    o máximo `q+1` demonstrado acima.
+    """)
+
+
+@app.cell(hide_code=True)
+def _():
+    """Explica os CHCs de segurança e a diferença entre Int e BitVec."""
     mo.md(r"""
     ## 2. Sistemas de CHCs (Spacer)
 
@@ -235,19 +360,57 @@ def _():
 
 @app.cell
 def _():
+    """Define os sistemas de transição e as funções que geram e resolvem CHCs."""
     INIT, LOOP, STOP, ERROR = 0, 1, 2, 3
 
 
     class Ts:
-        """Sistema de transições: variáveis pre/post, Init, Tr, Bad."""
+        """Agrupa as fórmulas e variáveis de um sistema de transições.
+
+        `pre` e `post` contêm as variáveis dos estados antes e depois de uma
+        transição; `Init` caracteriza os estados iniciais, `Tr` as transições
+        e `Bad` os estados proibidos. As fórmulas são expressões simbólicas Z3.
+
+        Args:
+            pre: lista de variáveis que representam o estado anterior.
+            post: lista correspondente de variáveis do estado seguinte.
+            Init: fórmula dos estados em que a execução pode começar.
+            Tr: fórmula que relaciona um estado a um estado seguinte.
+            Bad: fórmula que identifica o estado de erro a evitar.
+        """
 
         def __init__(self, pre, post, Init, Tr, Bad):
+            """Guarda as cinco partes da relação de transição.
+
+            Este construtor apenas organiza as fórmulas; não chama o solver
+            nem verifica que as fórmulas descrevem um sistema correto.
+            """
             self.pre, self.post = pre, post
             self.Init, self.Tr, self.Bad = Init, Tr, Bad
 
 
     def mk_ts(w, B, tipo="int"):
-        """Ts do programa, com Int ou BitVec de w bits."""
+        """Codifica o CFA num sistema de transições para o Spacer.
+
+        Cria variáveis para local (`pc`) e para `n,r,s,t`, em versões
+        pré/pós. `Init` restringe a entrada a 0 <= n < B e inicializa o
+        programa; `Tr` codifica ciclo, paragem, overflow e estados terminais;
+        `Bad` identifica ERROR. Com `tipo="int"` usa inteiros e uma guarda
+        explícita de overflow; com `tipo="bv"` usa BitVec sem sinal e alarga
+        a soma em dois bits antes de compará-la com M.
+
+        Também anexa as expressões usadas na prova de ranking: uma volta do
+        ciclo, não negatividade de M-s e decréscimo estrito desse valor.
+
+        Args:
+            w: largura, em bits, das variáveis do programa.
+            B: limite exclusivo da entrada: 0 <= n < B.
+            tipo: `"int"` para inteiros ou `"bv"` para vetores de bits.
+
+        Returns:
+            Um `Ts` que reúne variáveis pre/pós-estado, inicialização,
+            transições, estado de erro e fórmulas usadas no ranking.
+        """
         M = 2**w - 1
         bv = tipo == "bv"
         S = z3.BitVecSort(w) if bv else z3.IntSort()
@@ -291,13 +454,40 @@ def _():
 
 
     def inverso(T):
-        """Troca Init/Bad e pre/post em Tr."""
+        """Constrói o sistema de transições ao contrário.
+
+        Os estados `Bad` tornam-se estados iniciais e `Init` passa a ser o
+        alvo proibido. Em `Tr`, cada variável de estado pré é trocada pela
+        correspondente pós e vice-versa. Assim, os estados seguros alcançáveis
+        no sistema transformado representam estados dos quais se pode chegar
+        ao erro no sistema original.
+
+        Args:
+            T: sistema de transições que será invertido.
+
+        Returns:
+            Um novo `Ts` com inicialização e alvo proibido trocados e com a
+            relação de transição invertida. `T` não é alterado.
+        """
         troca = list(zip(T.pre, T.post)) + list(zip(T.post, T.pre))
         return Ts(T.pre, T.post, T.Bad, z3.substitute(T.Tr, *troca), T.Init)
 
 
     def vc_gen(T):
-        """As 3 CHCs do princípio da indução."""
+        """Gera as três obrigações CHC para um invariante indutivo.
+
+        A função uninterpreted `Inv` recebe todos os campos do estado. As
+        cláusulas exigem que os estados iniciais satisfaçam `Inv`, que `Inv`
+        seja preservado por cada transição e que nenhum estado `Bad` satisfaça
+        o invariante. Devolve a função `Inv` e as fórmulas quantificadas.
+
+        Args:
+            T: sistema de transições a verificar.
+
+        Returns:
+            `(Inv, clausulas)`: o predicado invariante simbólico e uma lista
+            com as obrigações de inicialização, indução e segurança.
+        """
         Inv = z3.Function("Inv", *[v.sort() for v in T.pre], z3.BoolSort())
         todas = T.pre + T.post
         return Inv, [
@@ -308,6 +498,20 @@ def _():
 
 
     def spacer(chc, timeout=5000):
+        """Resolve as cláusulas com o motor Spacer e devolve safe/unsafe/unknown.
+
+        Configura um solver HORN com o engine Spacer, aplica o timeout em
+        milissegundos e submete todas as cláusulas. Neste notebook, `safe`
+        corresponde a `sat` (há invariante), `unsafe` a `unsat` e `unknown`
+        a uma decisão inconclusiva; o último caso não é uma prova.
+
+        Args:
+            chc: lista de cláusulas Horn a resolver.
+            timeout: limite de tempo em milissegundos.
+
+        Returns:
+            `"safe"`, `"unsafe"` ou `"unknown"`, segundo o resultado do Z3.
+        """
         s = z3.SolverFor("HORN")
         s.set("engine", "spacer")
         s.set("timeout", timeout)
@@ -320,11 +524,19 @@ def _():
 
 @app.cell
 def _(inverso, mk_ts, spacer, vc_gen):
-    def _medir(T, esperado):
+    """Compara o Spacer nas codificações direta e inversa."""
+    def _medir(T):
+        """Resolve um sistema CHC e formata o resultado para a tabela.
+
+        Args:
+            T: sistema de transições, na direção direta ou inversa.
+
+        Returns:
+            Texto com o estado do Spacer e o tempo decorrido em segundos.
+        """
         t0 = time.time()
         r = spacer(vc_gen(T)[1])
-        icone = "✅" if r == esperado else ("⚠️" if r == "unknown" else "❌")
-        return f"{icone} {r} ({time.time() - t0:.1f}s)"
+        return f"{r} ({time.time() - t0:.1f}s)"
 
 
     _linhas = []
@@ -335,8 +547,8 @@ def _(inverso, mk_ts, spacer, vc_gen):
                 _T = mk_ts(_w, _B, _tipo)
                 _linhas.append({
                     "w": _w, "B": _B, "tipo": _tipo, "esperado": _esp,
-                    "pós-condições": _medir(_T, _esp),
-                    "pré-condições (inverso)": _medir(inverso(_T), _esp),
+                    "pós-condições": _medir(_T),
+                    "pré-condições (inverso)": _medir(inverso(_T)),
                 })
 
     mo.vstack([
@@ -358,6 +570,7 @@ def _(inverso, mk_ts, spacer, vc_gen):
 
 @app.cell(hide_code=True)
 def _():
+    """Apresenta a derivação do limite seguro e o invariante da asserção."""
     mo.md(r"""
     ## 3. O maior `B` seguro
 
@@ -397,8 +610,23 @@ def _():
 
 @app.cell
 def _():
+    """Implementa simulação, obrigações do invariante e prova simbólica."""
     def da_erro(w, n):
-        """Executa o programa com a entrada n; True se chega a error."""
+        """Simula uma entrada e devolve True se ocorrer overflow.
+
+        Mantém `s` e `t` como inteiros matemáticos. Antes de cada atualização,
+        testa se a soma usada para obter o novo `s` excede M; se não exceder,
+        atualiza `t` primeiro e depois `s`, respeitando as atribuições do
+        programa. Quando a guarda do ciclo fica falsa, devolve False.
+
+        Args:
+            w: largura em bits, que determina M.
+            n: entrada concreta do programa.
+
+        Returns:
+            True se a execução alcança `error`; False se chega a `stop`.
+            É uma simulação de uma entrada, não uma prova para todas.
+        """
         M = 2**w - 1
         s, t = 1, 1
         while s <= n:
@@ -409,6 +637,18 @@ def _():
 
 
     def valido(f):
+        """Verifica universalmente uma obrigação booleana do Z3.
+
+        Tenta satisfazer a negação de `f`: `unsat` prova que `f` é válida,
+        `sat` fornece um contraexemplo e resulta em False, e `unknown` é
+        propagado como RuntimeError para não ser confundido com validade.
+
+        Args:
+            f: fórmula booleana cuja validade universal se pretende verificar.
+
+        Returns:
+            True se não existe contraexemplo; False se a negação é satisfazível.
+        """
         sol = z3.Solver()
         sol.add(z3.Not(f))
         resultado = sol.check()
@@ -420,7 +660,23 @@ def _():
 
 
     def prova_seguro(w, B):
-        """Prova init, preservação, ausência de overflow e assert em STOP."""
+        """Verifica as quatro obrigações do invariante para uma largura e B.
+
+        Usa aritmética `Int` e o domínio `0 <= n < B`. O invariante liga `s`
+        e `t` a `r` e mantém `r² <= n`. Os resultados, por ordem, verificam
+        inicialização, preservação numa iteração segura, ausência de overflow
+        ao entrar no ciclo e validade da asserção quando se chega a STOP.
+        Devolve uma tupla de booleanos; `unknown` em qualquer obrigação lança
+        RuntimeError através de `valido`.
+
+        Args:
+            w: largura em bits, usada para calcular M.
+            B: limite exclusivo da entrada.
+
+        Returns:
+            Quatro resultados, por ordem: inicialização do invariante,
+            preservação, ausência de overflow e validade do assert em STOP.
+        """
         M = 2**w - 1
         n, r, s, t = z3.Ints("n r s t")
         I = lambda r, s, t: z3.And(
@@ -439,7 +695,19 @@ def _():
         )
 
     def prova_formula_w_par():
-        """Prova as obrigações para todo a=2**(w/2), com a inteiro >= 2."""
+        """Verifica simbolicamente as obrigações usando a forma fechada de B.
+
+        Substitui `2**w` por `a²`, com `a >= 2`, e usa
+        `B=(a-1)²`, que corresponde a larguras pares. Consulta o Z3 sobre a
+        negação das condições de inicialização, preservação, segurança,
+        asserção em STOP e testemunha de overflow em B. Devolve os cinco
+        resultados na mesma ordem; a prova é de cada condição codificada.
+
+        Returns:
+            Cinco booleanos: inicialização, preservação, ausência de
+            overflow, assert em STOP e testemunha simbólica de overflow
+            para `B+1`.
+        """
         a, n, r, s, t = z3.Ints("a n r s t")
         M, B = a * a - 1, (a - 1) * (a - 1)
         dom = z3.And(a >= 2, n >= 0, n < B)
@@ -475,6 +743,7 @@ def _():
 
 @app.cell
 def _(da_erro, prova_formula_w_par, prova_seguro):
+    """Apresenta provas simbólicas e verificações concretas de fronteira."""
     _ok = lambda b: "✓" if b else "✗"
     _formula = prova_formula_w_par()
     _linhas = []
@@ -519,6 +788,7 @@ def _(da_erro, prova_formula_w_par, prova_seguro):
 
 @app.cell(hide_code=True)
 def _():
+    """Explica o ranking e as condições usadas para justificar terminação."""
     mo.md(r"""
     ## 4. Terminação
 
@@ -557,7 +827,22 @@ def _():
 
 @app.cell
 def _(mk_ts, spacer, vc_gen):
+    """Acrescenta as obrigações de ranking e mostra os resultados do Spacer."""
     def vc_termina(T):
+        """Combina indução e ranking numa lista de cláusulas de verificação.
+
+        Conserva as obrigações de inicialização e indução do sistema `T`;
+        em cada transição que representa uma volta, exige ainda que o ranking
+        seja não negativo no estado anterior e estritamente menor no seguinte.
+        Devolve as fórmulas para serem submetidas a `spacer`.
+
+        Args:
+            T: sistema de transições criado por `mk_ts`.
+
+        Returns:
+            Lista de cláusulas com inicialização, indução e as duas
+            propriedades do ranking: limite inferior e decréscimo estrito.
+        """
         Inv, (c_init, c_ind, _) = vc_gen(T)
         todas = T.pre + T.post
         base = z3.And(Inv(*T.pre), T.Tr, T.volta)
@@ -588,6 +873,7 @@ def _(mk_ts, spacer, vc_gen):
 
 @app.cell(hide_code=True)
 def _():
+    """Regista no notebook a utilização de modelos de linguagem."""
     mo.md("""
     ## Utilização de LLM
 
@@ -598,6 +884,7 @@ def _():
     - **Claude** - pedi para me ajudar a perceber o que falta onde existe erros etc 
         [Conversa](https://claude.ai/share/277b8e35-e174-49b4-bb57-36eb102be043)
     """)
+
 
 if __name__ == "__main__":
     app.run()
