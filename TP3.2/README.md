@@ -27,9 +27,10 @@ partes do enunciado:
    - Locais `INIT`, `LOOP`, `STOP` e `ERROR`, com guardas e atribuições.
    - `wp(local, k)` calcula, para um limite de `k` arestas, os estados que
      conseguem chegar a `ERROR`. O Z3 procura entradas contraexemplo.
-   - A condição de paragem verifica também a asserção
-     `r^2 <= n < (r+1)^2`. A análise de alcançabilidade de `ERROR` e a prova
-     da asserção em `STOP` são obrigações separadas.
+   - `wp_assert(local, k)` calcula a pré-condição limitada para terminar em
+     `STOP` e satisfazer `r^2 <= n < (r+1)^2`; em `ERROR` devolve `False`.
+     Assim, a procura de overflow e a verificação da asserção são análises
+     separadas e ambas aparecem na tabela do CFA.
 
 2. **CHCs com Spacer**
    - Gera as cláusulas de inicialização, indução e segurança.
@@ -64,7 +65,9 @@ partes do enunciado:
    - Enumera as entradas para larguras pequenas como confirmação executável,
      sem tratar esses testes finitos como substitutos da prova.
    - Apresenta a testemunha `n = B_max` para mostrar que `B_max + 1` é
-     inseguro. Inclui exemplos e provas para larguras pequenas e maiores.
+     inseguro e valida simbolicamente que o prefixo de iterações seguras
+     alcança o estado de overflow. Inclui exemplos para larguras pequenas e
+     provas simbólicas em função de `w`.
 
 4. **Terminação**
    - Usa o ranking `f(s) = M - s`, não negativo e estritamente decrescente

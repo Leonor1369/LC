@@ -75,20 +75,22 @@ def _():
     `0 <= n < B` e a inicialização `r,s,t = 0,1,1`. O solver procura um `n`
     que satisfaça essa fórmula: se encontrar, temos um contraexemplo.
 
-    **wp da asserção final.** Para a pós-condição
-    `A ≡ r² <= n < (r+1)²`, o transformador é:
+    **wp da asserção final.** O método `wp_assert(local, k)` implementa
+    este transformador limitado, agora com `wp_assert(error)=False` e
+    `wp_assert(stop)=A`, para `A ≡ r² <= n < (r+1)²`:
 
     ```text
-    wp(error) = False
-    wp(stop)  = A
-    wp(loop)  = (s <= n ∧ ¬ovf ∧ wp(loop)[r+1,t+2,s+t+2/r,t,s])
+    wp_assert(error) = False
+    wp_assert(stop)  = A
+    wp_assert(loop)  = (s <= n ∧ ¬ovf ∧ wp_assert(loop)[r+1,t+2,s+t+2/r,t,s])
                 ∨ (s > n ∧ A)
-    wp(init)  = 0 <= n < B ∧ wp(loop)[0,1,1/r,s,t]
+    wp_assert(init)  = 0 <= n < B ∧ wp_assert(loop)[0,1,1/r,s,t]
     ```
 
-    O ramo de overflow conduz a `ERROR`, onde a pós-condição é falsa.
-    `W_k` é a análise limitada de alcançabilidade de `ERROR`; o wp acima
-    verifica separadamente a asserção em `STOP`.
+    No `LOOP`, a transição de overflow conduz a `ERROR` e não satisfaz a
+    pós-condição; a transição segura continua o ciclo e a transição com
+    `s > n` chega a `STOP`, onde se verifica `A`. `wp` continua a ser a
+    análise de alcançabilidade de `ERROR`; `wp_assert` verifica a asserção.
 
     **O que é a cota `k` e para que serve?** `W_k` só olha caminhos com no
     máximo `k` arestas. Sem limite, a recursão do `wp` teria de desenrolar o
@@ -146,6 +148,25 @@ class CFA:
                 partes.append(z3.And(guarda, seguinte))
         return z3.Or(partes)
 
+    def wp_assert(self, local, k):
+        """Calcula a pré-condição limitada para terminar sem erro e validar o assert."""
+        n, r, s, t = z3.Ints("n r s t")
+        if local == "error":
+            return z3.BoolVal(False)
+        if local == "stop":
+            return z3.And(r * r <= n, n < (r + 1) * (r + 1))
+        if k == 0:
+            return z3.BoolVal(False)
+
+        partes = []
+        for origem, guarda, atribuicoes, destino in self.arestas:
+            if origem == local:
+                seguinte = self.wp_assert(destino, k - 1)
+                if atribuicoes:
+                    seguinte = z3.substitute(seguinte, *atribuicoes.items())
+                partes.append(z3.And(guarda, seguinte))
+        return z3.Or(partes)
+
     def contra_exemplo(self, k):
         """Devolve uma entrada que alcança `error`, `None` se não existir, ou erro em `unknown`."""
         sol = z3.Solver()
@@ -187,10 +208,25 @@ def _():
         for _B, _rotulo in ((_q * _q, "B_max"), (_q * _q + 1, "B_max + 1")):
             _c = CFA(_w, _B)
             _ins = _c.menor_k_inseguro()
+            _wp_solver = z3.Solver()
+            _n = z3.Int("n")
+            _wp_solver.add(
+                _n >= 0,
+                _n < _B,
+                z3.Not(_c.wp_assert("init", _c.k_cobre_tudo())),
+            )
+            _wp_result = _wp_solver.check()
+            if _wp_result == z3.unsat:
+                _wp_text = "Válido"
+            elif _wp_result == z3.sat:
+                _wp_text = "Contraexemplo"
+            else:
+                _wp_text = "Não decidido"
             _linhas.append({
                 "w": _w, "B": _B, "qual": _rotulo,
                 "k usado": _c.k_cobre_tudo(),
                 "W_k(init) insatisfazível? (seguro)": "✓ seguro" if _c.seguro() else "✗ inseguro",
+                "wp da asserção em INIT": _wp_text,
                 "n do contra-exemplo": _ins[1] if _ins else "-",
                 "arestas até error": _ins[0] if _ins else "-",
             })
@@ -205,7 +241,10 @@ def _():
         consegue encontrar qualquer caminho até `error`, sem depender de
         escolher um número de voltas à mão.
 
-        ` seguro` = `W_k(init)` insatisfazível com `k = q + 2`.
+        Para `B_max`, o wp da asserção em `INIT` deve ser válido; em `B_max+1`,
+        há uma execução que chega a `ERROR`, pelo que a asserção não é garantida.
+        `W_k(init)` insatisfazível com `k = q + 2` significa que não há caminho
+        de overflow dentro do domínio.
         Para `B_max + 1` o solver devolve `n = B_max` com um contra-exemplo.
         """),
         mo.ui.table(_linhas, selection=None),
@@ -238,6 +277,7 @@ def _():
     |---|---|---|
     | `CFA(w, B)` | Constrói os locais, as arestas, as guardas e as atribuições do programa. | Dá ao restante código a descrição do fluxo de controlo. |
     | `wp(local, k)` | Desenrola caminhos a partir de `local` até `error`, limitados a `k` arestas. | Cria a fórmula que o Z3 verifica para procurar um caminho de erro. |
+    | `wp_assert(local, k)` | Desenrola até `STOP` e verifica `r² <= n < (r+1)²`; `ERROR` é falso. | Verifica se a execução limitada termina sem overflow e satisfaz o assert. |
     | `contra_exemplo(k)` | Pergunta ao Z3 se `W_k(init)` tem solução e lê `n` do modelo. | Devolve uma entrada que causa overflow, ou `None` se não existir caminho nesse limite. |
     | `k_cobre_tudo()` | Calcula `q+2`, onde `q=floor(sqrt(M))`. | Escolhe um limite de desenrolamento que cobre qualquer execução; `k` conta arestas, não o valor de `n`. |
     | `seguro()` | Verifica `W_k(init)` usando a cota completa. | Decide se alguma entrada `0 <= n < B` chega a `error`. |
@@ -444,19 +484,25 @@ def _():
 
     **Verificação.** Provamos segurança para `B_max` com um invariante,
     verificamos a asserção em `STOP` e usamos `n = B_max` como testemunha
-    de overflow para o limite `B_max + 1`. Para qualquer `a >= 2`, depois de
-    `a−2` iterações seguras, `r = a−2`, `s = (a−1)²` e `t = 2a−3`.
-    Com `n = B_max = (a−1)²`, a guarda ainda é verdadeira, mas
-    `s+t+2 = a² > M = a²−1`. As iterações anteriores são seguras porque
-    os valores de `s` seguintes não excedem `(a−1)² <= M`.
+    para `B_max + 1`. Para tornar a testemunha alcançável explícita, considere
+    os estados `X_j=(r=j, s=(j+1)², t=2j+1)`. `X_0` é a inicialização e cada
+    passo seguro de `X_j` chega a `X_(j+1)`. Para `0 <= j < a−2`, a guarda
+    mantém-se e a soma seguinte `(j+2)²` não excede `M`. Logo, para
+    `n=B_max=(a−1)²`, a execução alcança `X_(a−2)`, onde `s=n` e `t=2a−3`.
+    A guarda ainda é verdadeira, mas `s+t+2=a²>M=a²−1`; ocorre overflow.
 
     O invariante é `I ≡ s = (r+1)² ∧ t = 2r+1 ∧ r >= 0 ∧ r² <= n`.
-    As obrigações são:
+    As obrigações do invariante são:
 
     1. `init ⇒ I`
     2. `I ∧ guarda ∧ ¬ovf ⇒ I'` (porque `(r+2)² = (r+1)² + (2r+1) + 2`)
     3. `I ∧ s <= n ⇒ ¬ovf` (para `B = B_max`)
     4. `I ∧ s > n ⇒ r² <= n < (r+1)²` (asserção em `STOP`)
+
+    A prova simbólica também valida o passo de `X_j` para `X_(j+1)` e as
+    desigualdades do prefixo seguro para qualquer `a>=2`. Assim, não depende
+    de uma enumeração finita de larguras para estabelecer a alcançabilidade
+    da testemunha.
     """)
 
 
@@ -507,8 +553,8 @@ def prova_seguro(w, B):
 
 @app.function
 def prova_formula_w_par():
-    """Verifica simbolicamente as cinco obrigações para `a=2^(w/2)`, `a>=2`."""
-    a, n, r, s, t = z3.Ints("a n r s t")
+    """Verifica seis obrigações simbólicas para `a=2^(w/2)`, `a>=2`."""
+    a, n, r, s, t, j = z3.Ints("a n r s t j")
     M, B = a * a - 1, (a - 1) * (a - 1)
     dom = z3.And(a >= 2, n >= 0, n < B)
     I = z3.And(s == (r + 1) * (r + 1), t == 2 * r + 1,
@@ -525,6 +571,15 @@ def prova_formula_w_par():
         (a - 1) * (a - 1) <= (a - 1) * (a - 1),
         (a - 1) * (a - 1) + (2 * a - 3) + 2 > M,
     )
+    prefix = z3.Implies(
+        z3.And(a >= 2, j >= 0, j < a - 2),
+        z3.And(
+            (j + 1) * (j + 1) <= (a - 1) * (a - 1),
+            (j + 2) * (j + 2) <= M,
+            (j + 1) * (j + 1) + (2 * j + 1) + 2 == (j + 2) * (j + 2),
+            (2 * j + 1) + 2 == 2 * (j + 1) + 1,
+        ),
+    )
     return (
         valido(z3.Implies(dom, I_init)),
         valido(z3.Implies(
@@ -535,6 +590,7 @@ def prova_formula_w_par():
             z3.And(dom, I, s > n),
             z3.And(r * r <= n, n < (r + 1) * (r + 1))
         )),
+        valido(prefix),
         valido(z3.Implies(a >= 2, witness)),
     )
 
@@ -542,7 +598,7 @@ def prova_formula_w_par():
 @app.cell
 def _():
     """Apresenta provas simbólicas e verificações concretas de fronteira."""
-    _ok = lambda b: "✓" if b else "✗"
+    _ok = lambda b: "Válido" if b else "Inválido"
     _formula = prova_formula_w_par()
     _linhas = []
     for _w in (2, 4, 6, 8, 12):
@@ -573,8 +629,9 @@ def _():
         mo.md("### Resultado da parte 3\n\n"
               "**Provas simbólicas para todo `w` par** "
               "(com `a = 2^(w/2)`; por ordem: inicialização, preservação, "
-              "ausência de overflow, assert em STOP e testemunha de "
-              "`B_max+1`): " + " ".join(_ok(x) for x in _formula)
+              "segurança, assert em STOP, prefixo seguro alcançável e "
+              "overflow na testemunha de `B_max+1`): "
+              + " ".join(_ok(x) for x in _formula)
               + "\n\nA tabela testa instâncias concretas; nos `w` pequenos, "
               "também enumera todas as entradas `n < B`. Estes testes são "
               "confirmações executáveis, não substituem a prova simbólica."),
