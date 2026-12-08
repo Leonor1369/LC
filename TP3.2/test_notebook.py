@@ -58,7 +58,16 @@ def test_invariante_prova_segurança_e_assert(w):
 
 
 def test_formula_simbolica_prova_todas_as_larguras_pares():
-    assert prova_formula_w_par() == (True, True, True, True, True)
+    assert prova_formula_w_par() == (True, True, True, True, True, True)
+
+
+@pytest.mark.parametrize(("w", "B", "esperado"), [(4, 9, z3.unsat), (4, 10, z3.sat)])
+def test_wp_da_assert_em_init(w, B, esperado):
+    cfa = CFA(w, B)
+    sol = z3.Solver()
+    n = z3.Int("n")
+    sol.add(n >= 0, n < B, z3.Not(cfa.wp_assert("init", cfa.k_cobre_tudo())))
+    assert sol.check() == esperado
 
 
 @pytest.mark.parametrize("tipo", ["int", "bv"])
