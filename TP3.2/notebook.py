@@ -15,7 +15,6 @@ with app.setup:
 
 @app.cell(hide_code=True)
 def _():
-    """Apresenta o programa de entrada e fixa a notação usada no notebook."""
     mo.md(r"""
     # Exercício 2 — Raiz quadrada inteira
 
@@ -38,7 +37,6 @@ def _():
 
 @app.cell(hide_code=True)
 def _():
-    """Documenta o CFA, a análise de alcançabilidade e o wp da asserção."""
     mo.md(r"""
     ## 1. O CFA e o wp
 
@@ -225,7 +223,7 @@ def _():
             _linhas.append({
                 "w": _w, "B": _B, "qual": _rotulo,
                 "k usado": _c.k_cobre_tudo(),
-                "W_k(init) insatisfazível? (seguro)": "✓ seguro" if _c.seguro() else "✗ inseguro",
+                "W_k(init) insatisfazível? (seguro)": " seguro" if _c.seguro() else " inseguro",
                 "wp da asserção em INIT": _wp_text,
                 "n do contra-exemplo": _ins[1] if _ins else "-",
                 "arestas até error": _ins[0] if _ins else "-",
@@ -254,14 +252,14 @@ def _():
 @app.cell
 def _():
     """Mostra as primeiras aproximações simbólicas W_1 e W_2 de loop."""
-    _c = CFA(4, 9)   # w = 4: M = 15
+    _c = CFA(4, 9)   # w = 4: M = 15; B = B_max = floor(sqrt(15))² = 9
     _txt = "\n\n".join(
         f"W_{k}(loop) = " + str(z3.simplify(_c.wp("loop", k))).replace("\n", " ")
         for k in (1, 2)
     )
     mo.md(
         "### wp simbólico de `loop` (`w = 4`)\n\n"
-        "`W_1`: error em 1 aresta (`s <= n` e overflow). `W_2` acrescenta os estados "
+        "`W_1`: error em 1 aresta (`s <= n` e overflow). \n `W_2` acrescenta os estados "
         "que dão uma volta sem overflow e depois overflow.\n\n"
         "```\n" + _txt + "\n```"
     )
@@ -269,7 +267,6 @@ def _():
 
 @app.cell(hide_code=True)
 def _():
-    """Resume para o leitor o papel dos métodos usados na análise do CFA."""
     mo.md(r"""
     ### Para que serve cada método do `CFA`?
 
@@ -293,7 +290,6 @@ def _():
 
 @app.cell(hide_code=True)
 def _():
-    """Explica os CHCs de segurança e a diferença entre Int e BitVec."""
     mo.md(r"""
     ## 2. Sistemas de CHCs (Spacer)
 
@@ -307,6 +303,12 @@ def _():
 
     - **Pós-condições:** o sistema normal (`Init` = entrada, `Bad` = `error`), `Inv` = estados alcançáveis.
     - **Pré-condições:** usamos o sistema inverso (`Init := Bad`, `Bad := Init`, `Tr` ao contrário), `Inv` = estados que chegam a `error`.
+
+    O predicado `Inv` começa sem uma definição concreta; o Spacer tenta
+    encontrar uma interpretação que satisfaça as cláusulas. A célula de
+    exemplo abaixo executa um caso seguro e mostra o modelo que o solver
+    devolve. A forma desse modelo pode variar entre versões do Z3. No sistema
+    inverso, `Inv` representa estados que podem chegar a `error`.
 
     O sistema inverso é uma formulação por relação de estados com o `pc`;
     é equivalente à análise para trás, mas não é a apresentação explícita
@@ -351,6 +353,7 @@ def mk_ts(w, B, tipo="int"):
     le = z3.ULE if bv else (lambda a, b: a <= b)
     lt = z3.ULT if bv else (lambda a, b: a < b)
 
+    # O * desempacota os quatro elementos gerados para n, r, s e t.
     pc, n, r, s, t = z3.Const("pc", Spc), *[z3.Const(v, S) for v in "nrst"]
     pc_, n_, r_, s_, t_ = z3.Const("pc'", Spc), *[z3.Const(v + "'", S) for v in "nrst"]
 
@@ -366,10 +369,8 @@ def mk_ts(w, B, tipo="int"):
     if not bv:
         Init = z3.And(Init, n >= 0)
     Tr = z3.Or(
-        z3.And(pc == loc(INIT), pc_ == loc(LOOP), n_ == n,
-               r_ == val(0), s_ == val(1), t_ == val(1)),
-        z3.And(pc == loc(LOOP), guarda, z3.Not(ovf), pc_ == loc(LOOP), n_ == n,
-               r_ == r + val(1), t_ == t + val(2), s_ == s + t + val(2)),
+        z3.And(pc == loc(INIT), pc_ == loc(LOOP), n_ == n, r_ == val(0), s_ == val(1), t_ == val(1)),
+        z3.And(pc == loc(LOOP), guarda, z3.Not(ovf), pc_ == loc(LOOP), n_ == n, r_ == r + val(1), t_ == t + val(2), s_ == s + t + val(2)),
         z3.And(pc == loc(LOOP), z3.Not(guarda), pc_ == loc(STOP), fica),
         z3.And(pc == loc(LOOP), guarda, ovf, pc_ == loc(ERROR), fica),
         z3.And(z3.Or(pc == loc(STOP), pc == loc(ERROR)), pc_ == pc, fica),
@@ -394,6 +395,7 @@ def inverso(T):
 @app.function
 def vc_gen(T):
     """Gera as CHCs de inicialização, preservação do invariante e segurança."""
+    # O * passa cada sort como argumento separado à assinatura do predicado Inv.
     Inv = z3.Function("Inv", *[v.sort() for v in T.pre], z3.BoolSort())
     todas = T.pre + T.post
     return Inv, [
@@ -404,14 +406,50 @@ def vc_gen(T):
 
 
 @app.function
-def spacer(chc, timeout=5000):
-    """Resolve as CHCs e devolve `safe`, `unsafe` ou `unknown` (não conclusivo)."""
+def spacer_com_modelo(chc, timeout=5000):
+    """Resolve as CHCs e devolve o resultado e o modelo, se houver."""
     s = z3.SolverFor("HORN")
     s.set("engine", "spacer")
     s.set("timeout", timeout)
     s.add(chc)
     res = s.check()
-    return "safe" if res == z3.sat else "unsafe" if res == z3.unsat else "unknown"
+    estado = "safe" if res == z3.sat else "unsafe" if res == z3.unsat else "unknown"
+    modelo = str(s.model()) if res == z3.sat else None
+    return estado, modelo
+
+
+@app.function
+def spacer(chc, timeout=5000):
+    """Resolve as CHCs e devolve `safe`, `unsafe` ou `unknown` (não conclusivo)."""
+    return spacer_com_modelo(chc, timeout)[0]
+
+
+@app.cell
+def _():
+    """Executa um CHC seguro e mostra o modelo real produzido pelo Spacer."""
+    _T_demo = mk_ts(4, 9, "int")
+    _, _chc_demo = vc_gen(_T_demo)
+    _estado_demo, _modelo_demo = spacer_com_modelo(_chc_demo)
+    if _modelo_demo is None:
+        _vista_demo = mo.md(
+            "### Exemplo de invariante devolvido pelo Spacer\n\n"
+            f"Resultado: **{_estado_demo}**. Não foi devolvido um modelo "
+            "(por exemplo, o solver pode ter respondido `unknown`)."
+        )
+    else:
+        _vista_demo = mo.md(
+            "### Exemplo de invariante devolvido pelo Spacer\n\n"
+            "Executando o sistema direto com `Int`, `w = 4` e `B = 9` "
+            "(`B_max`), o resultado e o modelo desta execução são:\n\n"
+            f"Resultado: **{_estado_demo}**\n\n"
+            "```text\n"
+            f"{_modelo_demo}\n"
+            "```\n\n"
+            "O modelo é a interpretação que o Spacer atribuiu a `Inv`; "
+            "`Var(0)`, `Var(1)`, etc. são variáveis internas do Z3. "
+            "A expressão pode mudar entre versões do solver."
+        )
+    _vista_demo
 
 
 @app.cell
@@ -462,47 +500,31 @@ def _():
 
 @app.cell(hide_code=True)
 def _():
-    """Apresenta a derivação do limite seguro e o invariante da asserção."""
     mo.md(r"""
     ## 3. O maior `B` seguro
 
-    **Ideia.** O programa é determinístico: para cada `n` ou dá `error` ou não.
-    Logo `B` é seguro sse **nenhum** `n < B` dá `error`, e
+    Para encontrar o maior limite seguro, procuramos a primeira entrada `n`
+    que causa overflow. Depois de cada iteração, `s` é um quadrado perfeito:
+    `1, 4, 9, 16, ...`. Se `q` é o maior inteiro cujo quadrado cabe em `w`
+    bits, então `q² <= M`, mas `(q+1)² > M`. A primeira entrada que permite ao
+    ciclo tentar esse quadrado seguinte é `n=q²`.
 
-    > `B_max` = o **menor** `n` que dá `error`.
+    Como o domínio é `0 <= n < B`, o limite `B=q²` ainda exclui essa entrada
+    e é seguro. Já `B=q²+1` inclui `n=q²` e é inseguro. Portanto:
 
-    **Fórmula.** Depois de `k` voltas: `r = k`, `t = 2k+1`, `s = (k+1)²`.
-    Na volta seguinte `s + t + 2 = (r+2)²`. Seja `q = ⌊√M⌋`:
+    ```text
+    B_max = floor(sqrt(2^w - 1))^2
+    ```
 
-    - há `error` sse existe `r` com `(r+1)² <= n` e `(r+2)² > M`, isto é, sse `n >= q²`;
-    - portanto **`B_max = q² = ⌊√(2^w − 1)⌋²`**.
+    Como `w` é par, isto simplifica-se para
+    **`B_max = (2^(w/2) - 1)^2`**. Por exemplo, para `w=4`, `M=15` e
+    `B_max=9`: as entradas até `8` são seguras, mas `n=9` tenta calcular `16`
+    e provoca overflow.
 
-    Como `w` é par, escrevendo `a = 2^(w/2)`, temos `M = a²−1` e
-    `q = a−1`. A fórmula pedida em função de `w` fica
-    **`B_max = (2^(w/2) − 1)²`**. A prova simbólica abaixo usa um `a`
-    inteiro arbitrário com `a >= 2`, não apenas larguras concretas.
-
-    **Verificação.** Provamos segurança para `B_max` com um invariante,
-    verificamos a asserção em `STOP` e usamos `n = B_max` como testemunha
-    para `B_max + 1`. Para tornar a testemunha alcançável explícita, considere
-    os estados `X_j=(r=j, s=(j+1)², t=2j+1)`. `X_0` é a inicialização e cada
-    passo seguro de `X_j` chega a `X_(j+1)`. Para `0 <= j < a−2`, a guarda
-    mantém-se e a soma seguinte `(j+2)²` não excede `M`. Logo, para
-    `n=B_max=(a−1)²`, a execução alcança `X_(a−2)`, onde `s=n` e `t=2a−3`.
-    A guarda ainda é verdadeira, mas `s+t+2=a²>M=a²−1`; ocorre overflow.
-
-    O invariante é `I ≡ s = (r+1)² ∧ t = 2r+1 ∧ r >= 0 ∧ r² <= n`.
-    As obrigações do invariante são:
-
-    1. `init ⇒ I`
-    2. `I ∧ guarda ∧ ¬ovf ⇒ I'` (porque `(r+2)² = (r+1)² + (2r+1) + 2`)
-    3. `I ∧ s <= n ⇒ ¬ovf` (para `B = B_max`)
-    4. `I ∧ s > n ⇒ r² <= n < (r+1)²` (asserção em `STOP`)
-
-    A prova simbólica também valida o passo de `X_j` para `X_(j+1)` e as
-    desigualdades do prefixo seguro para qualquer `a>=2`. Assim, não depende
-    de uma enumeração finita de larguras para estabelecer a alcançabilidade
-    da testemunha.
+    A prova de segurança usa o invariante
+    `s=(r+1)^2`, `t=2r+1`, `r>=0` e `r^2<=n`. Para `B_max+1`, a entrada
+    `n=B_max` é uma testemunha de overflow. As verificações simbólicas e
+    concretas apresentadas a seguir confirmam estes dois resultados.
     """)
 
 
@@ -544,12 +566,11 @@ def prova_seguro(w, B):
     um, zero = z3.IntVal(1), z3.IntVal(0)
     return (
         valido(z3.Implies(dom, I(zero, um, um))),
-        valido(z3.Implies(z3.And(dom, I(r, s, t), guarda, z3.Not(ovf)),
-                          I(r + 1, s + t + 2, t + 2))),
+        valido(z3.Implies(z3.And(dom, I(r, s, t), guarda, z3.Not(ovf)), I(r + 1, s + t + 2, t + 2))),
         valido(z3.Implies(z3.And(dom, I(r, s, t), guarda), z3.Not(ovf))),
-        valido(z3.Implies(z3.And(dom, I(r, s, t), s > n),
-                           z3.And(r * r <= n, n < (r + 1) * (r + 1)))),
+        valido(z3.Implies(z3.And(dom, I(r, s, t), s > n),   z3.And(r * r <= n, n < (r + 1) * (r + 1)))),
     )
+
 
 @app.function
 def prova_formula_w_par():
@@ -643,7 +664,6 @@ def _():
 
 @app.cell(hide_code=True)
 def _():
-    """Explica o ranking e as condições usadas para justificar terminação."""
     mo.md(r"""
     ## 4. Terminação
 
@@ -716,7 +736,6 @@ def _():
 
 @app.cell(hide_code=True)
 def _():
-    """Regista no notebook a utilização de modelos de linguagem."""
     mo.md("""
     ## Utilização de LLM
 
