@@ -96,8 +96,14 @@ def test_spacer_classifica_resultados(monkeypatch, resultado, esperado):
         def check(self):
             return resultado
 
+        def model(self):
+            return "modelo de teste"
+
     monkeypatch.setattr(z3, "SolverFor", lambda *_: SolverFalso())
     assert spacer([], timeout=100) == esperado
+    estado, modelo = nb.spacer_com_modelo([], timeout=100)
+    assert estado == esperado
+    assert modelo == ("modelo de teste" if resultado == z3.sat else None)
 
 
 @pytest.mark.parametrize("tipo", ["int", "bv"])
