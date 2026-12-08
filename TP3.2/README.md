@@ -96,4 +96,16 @@ A partir da raiz do repositório, abra o notebook com:
 marimo edit TP3.2/notebook.py
 ```
 
+Para executar os testes, entre na pasta `TP3.2` e indique o ficheiro que lá
+existe:
+
+```bash
+cd TP3.2
+python -m pytest test_notebook.py -v -rs
+```
+
+O comando `python -m pytest tests -v -rs` não encontra testes porque não existe
+uma pasta `tests/`; além disso, o ficheiro de testes está diretamente em
+`TP3.2/`.
+
 O notebook não usa PySMT nem requer o executável Graphviz.
