@@ -17,8 +17,37 @@ def _():
 def _(mo):
     mo.md(r"""
     # Exclusão mútua num anel com testemunho
+   Temos $N$ processos dispostos em anel que partilham um recurso, a **secção crítica**,
+onde só pode estar um processo de cada vez. Para o garantir existe **um único testemunho**:
+só o processo que o tem pode entrar e, ao sair, passa-o ao vizinho $(i+1) \bmod N$.
 
-    $N$ processos estão dispostos em anel. O processo $i$ tem três variáveis booleanas:
+A pergunta: O sistema garante exclusão mútua? Ou seja, é impossível dois processos
+estarem ao mesmo tempo na secção crítica?
+
+ Modelamos o sistema como um **SFOTS** $\langle X, I, T, E\rangle$ em Z3 e usamos
+as técnicas de verificação do Capítulo 4:
+
+| Alínea | O que se faz | Ideia principal |
+|---|---|---|
+| 1 | Construir o modelo em Z3, para qualquer $N$ | estados, estado inicial, regras e erro |
+| 2 | Tentar provar com $k$-indução | falha: a propriedade "não há erro" não é indutiva sozinha |
+| 3 | Provar com PDR e com interpolantes (via CHCs) | os algoritmos descobrem um **invariante** que prova a segurança |
+| 4 | Juntar a regra "regenerar testemunho" | o sistema fica **inseguro**; o BMC mostra o traço de erro |
+| 5 | Comparar PDR, interpolantes e Spacer para $N$ crescente | o Spacer é o mais rápido e dá o invariante mais pequeno |
+
+**A ideia-chave.** : A segurança assenta num invariante simples:
+*"existe no máximo um testemunho, e quem está na secção crítica tem o testemunho"*,
+
+$$\bigwedge_{i<j}\neg(t_i\land t_j)\;\land\;\bigwedge_i (c_i\to t_i)$$
+
+Como este invariante é verdade no início, nunca deixa de ser verdade e exclui o erro,
+dois processos nunca podem estar juntos na secção crítica.
+
+**Notação dos estados.** Cada processo escreve-se com uma letra: `I` (inativo), `W` (à espera),
+`C` (na secção crítica), e `*` se tem o testemunho. Por exemplo, `C* W I` quer dizer que o processo 0
+está na secção crítica com o testemunho, o 1 está à espera e o 2 está inativo.
+
+$N$ processos estão dispostos em anel. O processo $i$ tem três variáveis booleanas:
     $w_i$ (à espera), $c_i$ (na secção crítica) e $t_i$ (tem o testemunho).
     Um processo está **inativo** quando $\neg w_i \land \neg c_i$.
 
@@ -42,7 +71,9 @@ def _(mo):
     * (alínea 4) $\mathsf{regenerar}_i \equiv w_i \land \neg t_i \land t_i'$
 
 
-    """)
+
+""")
+
     return
 
 
