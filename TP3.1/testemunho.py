@@ -730,9 +730,8 @@ def _(mo):
     mo.md(r"""
     ## 5. Comparação para $N$ crescente
 
-    Medido numa máquina Linux (Python 3.11, z3-solver via pip). Limite de 300 s por execução, sem
-    paralelismo. "Iterações" quer dizer: **PDR** = obrigações de prova tratadas (frames entre
-    parênteses); **interpolantes** = interpolantes calculados (chamadas ao Spacer); **Spacer** =
+    Medido numa máquina Linux \. Limite de 300 s por execução, sem
+    paralelismo. "Iterações" quer dizer: **PDR** = obrigações de prova tratadas (frames); **interpolantes** = interpolantes calculados (chamadas ao Spacer); **Spacer** =
     nível máximo dos frames (`SPACER max depth`). "Dimensão" = nós distintos da fórmula do
     invariante. Todos os invariantes foram verificados de forma independente.
     """)
