@@ -348,8 +348,10 @@ def mk_ts(w, B, tipo="int"):
     bv = tipo == "bv"
     S = z3.BitVecSort(w) if bv else z3.IntSort()
     Spc = z3.BitVecSort(2) if bv else z3.IntSort()
+
     val = (lambda x: z3.BitVecVal(x, w)) if bv else z3.IntVal
     loc = (lambda x: z3.BitVecVal(x, 2)) if bv else z3.IntVal
+
     le = z3.ULE if bv else (lambda a, b: a <= b)
     lt = z3.ULT if bv else (lambda a, b: a < b)
 
@@ -378,6 +380,7 @@ def mk_ts(w, B, tipo="int"):
     Bad = pc == loc(ERROR)
 
     T = Ts([pc, n, r, s, t], [pc_, n_, r_, s_, t_], Init, Tr, Bad)
+    
     # para a parte 4: uma volta do ciclo, e o ranking f(s) = M - s
     T.volta = z3.And(pc == loc(LOOP), pc_ == loc(LOOP))
     T.limitado = le(s, val(M))                       # f(s) >= 0
@@ -399,9 +402,9 @@ def vc_gen(T):
     Inv = z3.Function("Inv", *[v.sort() for v in T.pre], z3.BoolSort())
     todas = T.pre + T.post
     return Inv, [
-        z3.ForAll(todas, z3.Implies(T.Init, Inv(*T.pre))),
-        z3.ForAll(todas, z3.Implies(z3.And(Inv(*T.pre), T.Tr), Inv(*T.post))),
-        z3.ForAll(todas, z3.Implies(z3.And(Inv(*T.pre), T.Bad), z3.BoolVal(False))),
+        z3.ForAll(todas, z3.Implies(T.Init, Inv(*T.pre))), # inicialização 
+        z3.ForAll(todas, z3.Implies(z3.And(Inv(*T.pre), T.Tr), Inv(*T.post))), # preservaçao 
+        z3.ForAll(todas, z3.Implies(z3.And(Inv(*T.pre), T.Bad), z3.BoolVal(False))), # segurança inv e bad => false 
     ]
 
 
@@ -565,10 +568,10 @@ def prova_seguro(w, B):
     guarda, ovf = s <= n, s + t + 2 > M
     um, zero = z3.IntVal(1), z3.IntVal(0)
     return (
-        valido(z3.Implies(dom, I(zero, um, um))),
-        valido(z3.Implies(z3.And(dom, I(r, s, t), guarda, z3.Not(ovf)), I(r + 1, s + t + 2, t + 2))),
-        valido(z3.Implies(z3.And(dom, I(r, s, t), guarda), z3.Not(ovf))),
-        valido(z3.Implies(z3.And(dom, I(r, s, t), s > n),   z3.And(r * r <= n, n < (r + 1) * (r + 1)))),
+        valido(z3.Implies(dom, I(zero, um, um))), #  invariante é verdadeiro no início;
+        valido(z3.Implies(z3.And(dom, I(r, s, t), guarda, z3.Not(ovf)), I(r + 1, s + t + 2, t + 2))), # invariante é preservado por uma volta segura
+        valido(z3.Implies(z3.And(dom, I(r, s, t), guarda), z3.Not(ovf))), # nenhuma destas voltas provoca overflow
+        valido(z3.Implies(z3.And(dom, I(r, s, t), s > n),   z3.And(r * r <= n, n < (r + 1) * (r + 1)))), # ao sair do ciclo em STOP, a asserção final é válida
     )
 
 
