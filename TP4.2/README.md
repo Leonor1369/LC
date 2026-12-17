@@ -17,3 +17,26 @@ Pretende-se:
 5. Provar a propriedade de segurança para qualquer número de passos com um invariante indutivo.
 6. Mostrar que, se o canal deixar de perder mensagens, um sensor DESSINC recupera em no máximo P + d_max unidades de tempo, e que o limite P não chega.
 7. Com δ = 1 fixo, mostrar que P = 12 viola a especificação e explicar o contraexemplo.
+
+## Estrutura da resolução
+
+A implementação inicial está dividida no notebook [`notebook.py`](./notebook.py):
+
+- declaração do estado do FOTS;
+- estado inicial;
+- relações locais dos três tipos de componente;
+- composição paralela por rótulos;
+- BMC para propriedades de segurança;
+- zonas reservadas para pesquisa binária, invariante indutivo e casos `P = 12`;
+- testes estruturais em [`test_notebook.py`](./test_notebook.py).
+
+As relações locais e as fórmulas das propriedades estão marcadas como `TODO` e
+devem ser completadas antes da verificação final.
+
+### Executar
+
+```bash
+cd TP4.2
+python -m pytest test_notebook.py -v
+marimo edit notebook.py
+```
