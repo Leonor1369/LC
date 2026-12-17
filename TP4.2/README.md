@@ -30,8 +30,11 @@ A implementação inicial está dividida no notebook [`notebook.py`](./notebook.
 - zonas reservadas para pesquisa binária, invariante indutivo e casos `P = 12`;
 - testes estruturais em [`test_notebook.py`](./test_notebook.py).
 
-As relações locais e as fórmulas das propriedades estão marcadas como `TODO` e
-devem ser completadas antes da verificação final.
+As relações locais, o BMC, a pesquisa binária, o majorante analítico, o limite
+de recuperação e o cenário `P = 12` já estão implementados. O resultado
+`base/passo` do invariante é mostrado explicitamente no notebook; o passo ainda
+serve para identificar as hipóteses que precisam de ser fortalecidas no modelo
+do canal quando se pretende uma prova ilimitada.
 
 ### Executar
 
